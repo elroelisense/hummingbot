@@ -98,7 +98,14 @@ class TelegramNotifier(ControllerBase):
             try:
                 pepe = float(self.market_data_provider.get_balance(conn, "PEPE") or 0)
                 usdt = float(self.market_data_provider.get_balance(conn, "USDT") or 0)
-                lines.append(f"\n<b>{conn.upper()}</b> PEPE {pepe:,.0f} | USDT {usdt:.2f}")
+                line = f"\n<b>{conn.upper()}</b> PEPE {pepe:,.0f} | USDT {usdt:.2f}"
+                if conn == "binance":
+                    try:
+                        bnb = float(self.market_data_provider.get_balance(conn, "BNB") or 0)
+                        line += f" | BNB {bnb:.4f}"
+                    except Exception:
+                        bnb = 0.0
+                lines.append(line)
                 total_usd += usdt
             except Exception as e:
                 lines.append(f"\n<b>{conn.upper()}</b> (sin datos: {e})")
@@ -116,7 +123,35 @@ class TelegramNotifier(ControllerBase):
             lines.append(f"\nPEPE total: {pepe_total:,.0f} ≈ ${pepe_usd:.2f} @ {mid:.8f}")
         except Exception:
             pass
-        lines.append(f"\n<b>Total ≈ ${total_usd:.2f}</b> (sin BNB)")
+        # Valor BNB total (BNB solo en Binance) — precio via REST publico
+        # (BNB-USDT no esta en los pares trackeados del conector)
+        try:
+            bnb_total = 0.0
+            try:
+                bnb_total += float(self.market_data_provider.get_balance("binance", "BNB") or 0)
+            except Exception:
+                pass
+            bnb_mid = 0.0
+            # 1) intentar via market data provider (si el par esta trackeado)
+            try:
+                bnb_mid = float(self.market_data_provider.get_price_by_type("binance", "BNB-USDT", PriceType.MidPrice) or 0)
+            except Exception:
+                bnb_mid = 0.0
+            # 2) fallback: Binance public REST API
+            if bnb_mid <= 0 and bnb_total > 0:
+                try:
+                    import requests as _rq
+                    r = _rq.get("https://api.binance.com/api/v3/ticker/price",
+                               params={"symbol": "BNBUSDT"}, timeout=5)
+                    bnb_mid = float(r.json().get("price", 0) or 0)
+                except Exception:
+                    bnb_mid = 0.0
+            bnb_usd = bnb_total * bnb_mid
+            total_usd += bnb_usd
+            lines.append(f"\nBNB total: {bnb_total:.4f} ≈ ${bnb_usd:.2f} @ {bnb_mid:.4f}")
+        except Exception:
+            pass
+        lines.append(f"\n<b>Total ≈ ${total_usd:.2f}</b>")
         return "\n".join(lines)
 
     def _status_text(self):
