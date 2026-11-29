@@ -353,6 +353,44 @@ def ensure_once(logger=log) -> dict:
         save_state(state)
         return result
 
+        # Deteccion de errores 401 (IP no whitelisted en API keys).
+    # Si el bot acumula >10 errores de autenticacion en 10 min, alertar por
+    # Telegram con la IP publica actual para que el usuario la agregue a la
+    # whitelist de Binance/OKX. No reiniciar (no ayudaria).
+    try:
+        _401_count = 0
+        _bot_log = BASE_DIR / "logs" / "logs_conf_v6_global.log"
+        if _bot_log.exists():
+            with open(_bot_log, "rb") as _f:
+                _f.seek(max(0, _bot_log.stat().st_size - 200000))
+                _tail = _f.read().decode("utf-8", "replace")
+            for _line in _tail.splitlines():
+                if "401" in _line and ("Invalid API-key" in _line or "IP whitelist" in _line or "not included" in _line):
+                    _401_count += 1
+        if _401_count >= 10:
+            _last_ip = state.get("last_ip_alert", "")
+            _current_ip = ""
+            try:
+                import requests as _rq
+                _current_ip = _rq.get("https://api.ipify.org", timeout=5).text.strip()
+            except Exception:
+                _current_ip = "desconocida"
+            if _current_ip != _last_ip or not state.get("ip_alert_sent", False):
+                state["last_ip_alert"] = _current_ip
+                state["ip_alert_sent"] = True
+                save_state(state)
+                msg = ("[ABOT] ALERTA: Bot con errores 401 (IP no whitelisted) x%d en ultimos min.\n"
+                       "Tu IP publica actual: %s\n"
+                       "Agrega esta IP a la whitelist de Binance y OKX para que el bot pueda operar." % (_401_count, _current_ip))
+                logger(msg)
+                telegram(msg)
+        else:
+            if state.get("ip_alert_sent", False):
+                state["ip_alert_sent"] = False
+                save_state(state)
+    except Exception as _e:
+        logger("[WARN] check 401 fallo: %s" % _e)
+
     _mark_stable(state, "bot", bot_up)
     if bot_up:
         result["bot"] = "up"
