@@ -135,7 +135,7 @@ OKX_INST = "PEPE-USDT"
 
 # --- Gestión de capital ------------------------------------------------------
 FREE_USE_PCT = 0.80        # usamos como máximo el 80% del USDT libre
-MAX_QUOTE = 12.0           # tope por controller (USDT) - subido de 8.0
+MAX_QUOTE = 14.0           # tope por controller (USDT) - combo conservador
 SELL_QUOTE_TARGET = 12.0   # notional de venta cuando las compras estan pausadas - subido a 12
 AGGRESSIVE_SELL_QUOTE = 12.0  # notional de venta cuando inventario crítico (>90% PEPE) - subido de 8.0
 MIN_BUY_BINANCE = 1.20     # minNotional Binance = 1.00 USDT (+ margen)
@@ -558,7 +558,7 @@ def compute_settings(exchange: str, bal: Dict, regime: str, vol: float,
     min_buy = MIN_BUY_BINANCE if exchange == "binance" else MIN_BUY_OKX
 
     # Escalar notional por volatilidad
-    vol_mult = max(0.6, min(1.5, vol / VOL_BASE_5M if VOL_BASE_5M else 1.0))
+    vol_mult = max(1.0, min(1.5, vol / VOL_BASE_5M if VOL_BASE_5M else 1.0))
 
     # Determinar modo de rebalanceo segun inventario (per-exchange)
     rebalance_mode = "normal"
@@ -625,9 +625,9 @@ def compute_settings(exchange: str, bal: Dict, regime: str, vol: float,
     total = round(total * vol_mult, 2)
     total = max(2.0, min(MAX_QUOTE, total))
     buy_sp1 = buy_spread
-    buy_sp2 = round(buy_spread * 1.6, 4)
+    buy_sp2 = round(buy_spread * 2.0, 4)
     sell_sp1 = sell_spread
-    sell_sp2 = round(sell_spread * 1.6, 4)
+    sell_sp2 = round(sell_spread * 2.0, 4)
     settings = {
         "total_amount_quote": total,
         "buy_spreads": [buy_sp1, buy_sp2],
