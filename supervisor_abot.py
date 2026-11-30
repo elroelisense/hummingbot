@@ -680,13 +680,19 @@ def rebalance_inventory(creds: Dict, global_inv_pct: float,
 
     pepe_b = bal_b["pepe_free"]
     pepe_o = bal_o["pepe_free"]
-    if pepe_b >= pepe_o and pepe_b * price >= 5.0:
-        exchange = "binance"
-        amount_pepe = min(pepe_b * 0.02, 5.0 / price)
-        amount_pepe = max(100000, round(amount_pepe))
-    elif pepe_o * price >= 5.0:
+    # Vender en el exchange con mayor inventario % (no el que tiene mas PEPE libre).
+    # OKX suele tener mas PEPE % pero menos absoluto. Priorizar OKX si su
+    # inventario es mayor.
+    inv_b = (bal_b["pepe_free"] + bal_b["pepe_locked"]) * price / (bal_b["usdt_free"] + bal_b["usdt_locked"] + (bal_b["pepe_free"] + bal_b["pepe_locked"]) * price) if (bal_b["usdt_free"] + bal_b["usdt_locked"] + (bal_b["pepe_free"] + bal_b["pepe_locked"]) * price) > 0 else 0.0
+    inv_o = (bal_o["pepe_free"] + bal_o["pepe_locked"]) * price / (bal_o["usdt_free"] + bal_o["usdt_locked"] + (bal_o["pepe_free"] + bal_o["pepe_locked"]) * price) if (bal_o["usdt_free"] + bal_o["usdt_locked"] + (bal_o["pepe_free"] + bal_o["pepe_locked"]) * price) > 0 else 0.0
+    if inv_o > inv_b and pepe_o * price >= 5.0:
         exchange = "okx"
         amount_pepe = min(pepe_o * 0.02, 5.0 / price)
+        amount_pepe = max(100000, round(amount_pepe))
+        amount_pepe = (amount_pepe // 100000) * 100000
+    elif pepe_b * price >= 5.0:
+        exchange = "binance"
+        amount_pepe = min(pepe_b * 0.02, 5.0 / price)
         amount_pepe = max(100000, round(amount_pepe))
     else:
         return False
