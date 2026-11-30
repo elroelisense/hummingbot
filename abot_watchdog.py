@@ -275,7 +275,7 @@ def ensure_once(logger=log) -> dict:
                     try:
                         size = log_path.stat().st_size
                         with open(log_path, "rb") as f:
-                            f.seek(max(0, size - 200000))
+                            f.seek(max(0, size - 50000))
                             tail = f.read().decode("utf-8", "replace")
                         trading_keywords = ("Created", "filled", "Filled", "OrderCreated", "OrderFilled", "completely filled")
                         trading_lines = [l for l in tail.splitlines() if any(k in l for k in trading_keywords)]
@@ -287,7 +287,7 @@ def ensure_once(logger=log) -> dict:
                                     import datetime
                                     last_trading_ts = datetime.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
                                     break
-                            if last_trading_ts and (time.time() - last_trading_ts) > 300:
+                            if last_trading_ts and (time.time() - last_trading_ts) > 600:
                                 logger("bot vivo pero sin actividad de trading en %.0f min -> COLGADO" % ((time.time()-last_trading_ts)/60))
                                 bot_stuck = True
                                 bot_up = False
@@ -311,7 +311,7 @@ def ensure_once(logger=log) -> dict:
                                     break
                             # Si hay >20 errores de budget en 10 min, esta stuck
                             # sin importar si hay otras ordenes exitosas.
-                            if len(budget_errors) > 20:
+                            if len(budget_errors) > 50:
                                 logger("bot vivo pero en loop de 'Not enough budget' (%d errores) -> COLGADO" % len(budget_errors))
                                 bot_stuck = True
                                 bot_up = False
