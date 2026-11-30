@@ -520,7 +520,7 @@ def apply_ladder_refresh(path: Path, vol: float, dry_run: bool) -> bool:
     if cfg is None:
         return False
     expected_id = str(cfg.get("id", ""))
-    new_interval = 600 if vol < 0.005 else (300 if vol < 0.015 else 120)
+    new_interval = 300 if vol < 0.005 else (180 if vol < 0.015 else 120)
     if cfg.get("refresh_interval") == new_interval:
         return False
     if dry_run:
@@ -575,9 +575,9 @@ def compute_settings(exchange: str, bal: Dict, regime: str, vol: float,
     if rebalance_mode in ("crash", "aggressive_sell", "sell_only"):
         total_prelim = SELL_QUOTE_TARGET * vol_mult
     elif rebalance_mode == "accumulate":
-        total_prelim = min(MAX_QUOTE, max(2.0, (usdt_free * FREE_USE_PCT) / 0.7))
+        total_prelim = min(MAX_QUOTE, max(2.0, (usdt_free * FREE_USE_PCT) / 0.7), usdt_free * 0.9)
     else:
-        total_prelim = min(MAX_QUOTE, max(2.0, (usdt_free * FREE_USE_PCT) / 0.5))
+        total_prelim = min(MAX_QUOTE, max(2.0, (usdt_free * FREE_USE_PCT) / 0.5), usdt_free * 0.9)
 
     # Pausar buys si no hay suficiente USDT para el PMM completo
     pause_reason = ""
@@ -617,11 +617,11 @@ def compute_settings(exchange: str, bal: Dict, regime: str, vol: float,
     if rebalance_mode == "accumulate":
         buy_pct1, buy_pct2 = 0.6, 0.4
         sell_pct1, sell_pct2 = 0.6, 0.4
-        total = min(MAX_QUOTE, max(2.0, (usdt_free * FREE_USE_PCT) / 0.7))
+        total = min(MAX_QUOTE, max(2.0, (usdt_free * FREE_USE_PCT) / 0.7), usdt_free * 0.9)
     else:
         buy_pct1, buy_pct2 = 0.6, 0.4
         sell_pct1, sell_pct2 = 0.6, 0.4
-        total = min(MAX_QUOTE, max(2.0, (usdt_free * FREE_USE_PCT) / 0.5))
+        total = min(MAX_QUOTE, max(2.0, (usdt_free * FREE_USE_PCT) / 0.5), usdt_free * 0.9)
     total = round(total * vol_mult, 2)
     total = max(2.0, min(MAX_QUOTE, total))
     buy_sp1 = buy_spread
@@ -662,8 +662,9 @@ def rebalance_inventory(creds: Dict, global_inv_pct: float,
     Rebalanceo real: si el inventario en PEPE supera el 95%, vende un chunk
     de PEPE por USDT a mercado en el exchange con mas PEPE libre.
     """
-    if global_inv_pct < 0.95:
-        return False
+    # Rebalanceo permitido si algun exchange tiene inventario alto.
+    # (guard anterior requeria global > 95%, lo que nunca se cumplia con
+    #  Binance bajo en PEPE).
     if dry_run:
         log("[DRY-RUN] rebalance: venderia PEPE (inventario %.1f%%)" % (global_inv_pct*100))
         return False
@@ -710,7 +711,7 @@ def rebalance_inventory(creds: Dict, global_inv_pct: float,
                 "timestamp": ts,
                 "recvWindow": 5000,
             }
-            query = "&".join("%s=%s" % (k, v) for k, v in sorted(params.items()))
+            query = "&".join("%s=%s" % (k, v) for k, v in params.items())
             sig = hmac.new(secret.encode(), query.encode(), hashlib.sha256).hexdigest()
             params["signature"] = sig
             r = requests.post(
@@ -862,7 +863,19 @@ def run_once(creds: Dict, state: Dict, dry_run: bool) -> bool:
                            "Inventario PEPE %.1f%% del portafolio. USDT libre total %.2f." % (global_inv_pct*100, sum(b['usdt_free'] for b in (bal_b, bal_o) if b)), dry_run)
 
     # Rebalanceo real: vender PEPE a mercado si inventario critico
-    if (bal_b is not None or bal_o is not None) and global_inv_pct > 0.95:
+    # Rebalancear si el inventario GLOBAL o de ALGUN exchange supera el umbral critico.
+    _need_rebalance = global_inv_pct > 0.85
+    if bal_b is not None:
+        _pepe_b = (bal_b["pepe_free"] + bal_b["pepe_locked"]) * price
+        _tot_b = bal_b["usdt_free"] + bal_b["usdt_locked"] + _pepe_b
+        if _tot_b > 0 and (_pepe_b / _tot_b) > 0.85:
+            _need_rebalance = True
+    if bal_o is not None:
+        _pepe_o = (bal_o["pepe_free"] + bal_o["pepe_locked"]) * price
+        _tot_o = bal_o["usdt_free"] + bal_o["usdt_locked"] + _pepe_o
+        if _tot_o > 0 and (_pepe_o / _tot_o) > 0.85:
+            _need_rebalance = True
+    if (bal_b is not None or bal_o is not None) and _need_rebalance:
         rebalance_inventory(creds, global_inv_pct, price, state, dry_run)
 
     # Alerta de PnL diario
