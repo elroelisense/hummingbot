@@ -141,7 +141,7 @@ AGGRESSIVE_SELL_QUOTE = 12.0  # notional de venta cuando inventario crítico (>9
 MIN_BUY_BINANCE = 1.20     # minNotional Binance = 1.00 USDT (+ margen)
 MIN_BUY_OKX = 0.60         # minSz OKX = 100.000 PEPE (~0.46 USDT)
 MAX_INVENTORY_PCT = 0.85   # si PEPE > 85% del portafolio -> pausar compras
-CRITICAL_INVENTORY_PCT = 0.90  # si PEPE > 90% -> vender agresivamente
+CRITICAL_INVENTORY_PCT = 0.85  # si PEPE > 85% -> vender agresivamente (bajado para OKX)
 LOW_INVENTORY_PCT = 0.70   # si PEPE < 70% -> acumular (más compra)
 
 # --- Detección de régimen ----------------------------------------------------
@@ -599,8 +599,8 @@ def compute_settings(exchange: str, bal: Dict, regime: str, vol: float,
             sell_pcts = [0.6, 0.4]
         else:
             sell_target = min(8.0, SELL_QUOTE_TARGET * vol_mult)
-            sell_sp1 = sell_spread
-            sell_sp2 = round(sell_spread * 2.0, 4)
+            sell_sp1 = max(0.002, round(sell_spread * 0.6, 4))
+            sell_sp2 = max(0.004, round(sell_spread * 1.2, 4))
             sell_spreads = [sell_sp1, sell_sp2]
             sell_pcts = [0.6, 0.4]
         settings = {
