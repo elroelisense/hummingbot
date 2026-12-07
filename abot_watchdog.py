@@ -1,4 +1,4 @@
-"""Watchdog de ABOT: mantiene vivos Hummingbot y el supervisor.
+﻿"""Watchdog de ABOT: mantiene vivos Hummingbot y el supervisor.
 
 Uso:
     python abot_watchdog.py            # bucle permanente (lo normal)
@@ -390,6 +390,51 @@ def ensure_once(logger=log) -> dict:
                 save_state(state)
     except Exception as _e:
         logger("[WARN] check 401 fallo: %s" % _e)
+
+
+    # Deteccion de ordenes PMM desfasadas del precio de mercado.
+    # Si no hay ordenes de compra ni venta dentro de +-3% del precio de mercado,
+    # reiniciar a costo cero.
+    if bot_up and not bot_stuck:
+        try:
+            import hmac as _hmac, hashlib as _hashlib, time as _time
+            import requests as _req4
+            from abot_common import load_credentials as _lc, BINANCE_SYMBOL as _BS
+            _creds4 = _lc()
+            _r = _req4.get("https://api.binance.com/api/v3/ticker/price",
+                       params={"symbol": "PEPEUSDT"}, timeout=5)
+            _market_price = float(_r.json()["price"])
+    
+            def _tiene_cerca(_ordenes, _lado, _umbral=0.03):
+                for _o in _ordenes:
+                    if str(_o.get("side", "")).upper() != _lado.upper():
+                        continue
+                    _p = float(_o.get("price", _o.get("px", 0)) or 0)
+                    if _p > 0 and abs(_p - _market_price) / _market_price <= _umbral:
+                        return True
+                return False
+    
+            _ts4 = int(_time.time() * 1000)
+            _q4 = "symbol=%s&timestamp=%d&recvWindow=5000" % (_BS, _ts4)
+            _sig4 = _hmac.new(_creds4["binance"]["secret_key"].encode(),
+                                  _q4.encode(), _hashlib.sha256).hexdigest()
+            _r4 = _req4.get("https://api.binance.com/api/v3/openOrders",
+                        params={"symbol": _BS, "timestamp": _ts4,
+                                "recvWindow": 5000, "signature": _sig4},
+                        headers={"X-MBX-APIKEY": _creds4["binance"]["api_key"]},
+                        timeout=15)
+            _ord_bin = _r4.json()
+    
+            _buy_cerca = _tiene_cerca(_ord_bin, "BUY", 0.03)
+            _sell_cerca = _tiene_cerca(_ord_bin, "SELL", 0.03)
+    
+            if not _buy_cerca or not _sell_cerca:
+                logger("PMM sin ordenes cerca del mid: buy_cerca=%s sell_cerca=%s mercado=%.8f -> COLGADO"
+                       % (_buy_cerca, _sell_cerca, _market_price))
+                bot_stuck = True
+                bot_up = False
+        except Exception as _e4:
+            logger("[WARN] check ordenes PMM cerca del mid fallo: %s" % _e4)
 
     _mark_stable(state, "bot", bot_up)
     if bot_up:
