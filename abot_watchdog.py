@@ -394,10 +394,10 @@ def ensure_once(logger=log) -> dict:
 
     # Deteccion de ordenes PMM desfasadas del precio de mercado.
     # Si no hay ordenes de compra ni venta dentro de +-3% del precio de mercado,
-    # reiniciar a costo cero.
-    if bot_up and not bot_stuck:
+    # reiniciar a costo cero. Periodo de gracia de 60s despues de reinicio.
+    if bot_up and not bot_stuck and time.time() - state.get("last_bot_start", 0) >= 60:
         try:
-            import hmac as _hmac, hashlib as _hashlib, time as _time
+            import hmac as _hmac, hashlib as _hashlib
             import requests as _req4
             from abot_common import load_credentials as _lc, BINANCE_SYMBOL as _BS
             _creds4 = _lc()
