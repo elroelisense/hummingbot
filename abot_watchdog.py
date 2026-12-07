@@ -393,19 +393,16 @@ def ensure_once(logger=log) -> dict:
 
 
     # Deteccion de ordenes PMM desfasadas del precio de mercado.
-    # Si no hay ordenes de compra ni venta dentro de +-3% del precio de mercado,
-    # reiniciar a costo cero. Periodo de gracia de 60s despues de reinicio.
+    # Si no hay ordenes de compra ni venta dentro de +-3% del precio de mercado
+    # en BINANCE O OKX, reiniciar a costo cero. Periodo de gracia de 60s despues de reinicio.
     if bot_up and not bot_stuck and time.time() - state.get("last_bot_start", 0) >= 60:
         try:
             import hmac as _hmac, hashlib as _hashlib
             import requests as _req4
-            from abot_common import load_credentials as _lc, BINANCE_SYMBOL as _BS
+            from abot_common import load_credentials as _lc, BINANCE_SYMBOL as _BS, OKX_INST as _OKI, _okx_headers
             _creds4 = _lc()
-            _r = _req4.get("https://api.binance.com/api/v3/ticker/price",
-                       params={"symbol": "PEPEUSDT"}, timeout=5)
-            _market_price = float(_r.json()["price"])
-    
-            def _tiene_cerca(_ordenes, _lado, _umbral=0.03):
+
+            def _tiene_cerca(_ordenes, _lado, _market_price, _umbral=0.03):
                 for _o in _ordenes:
                     if str(_o.get("side", "")).upper() != _lado.upper():
                         continue
@@ -413,24 +410,45 @@ def ensure_once(logger=log) -> dict:
                     if _p > 0 and abs(_p - _market_price) / _market_price <= _umbral:
                         return True
                 return False
-    
+
+            # Precio de mercado actual (Binance y OKX)
+            _r_b = _req4.get("https://api.binance.com/api/v3/ticker/price",
+                           params={"symbol": "PEPEUSDT"}, timeout=5)
+            _market_price_b = float(_r_b.json()["price"])
+
+            _r_o = _req4.get("https://www.okx.com/api/v5/market/ticker",
+                           params={"instId": _OKI}, timeout=5)
+            _market_price_o = float(_r_o.json()["data"][0]["last"])
+
+            # ---------- BINANCE ----------
             _ts4 = int(_time.time() * 1000)
             _q4 = "symbol=%s&timestamp=%d&recvWindow=5000" % (_BS, _ts4)
             _sig4 = _hmac.new(_creds4["binance"]["secret_key"].encode(),
-                                  _q4.encode(), _hashlib.sha256).hexdigest()
+                              _q4.encode(), _hashlib.sha256).hexdigest()
             _r4 = _req4.get("https://api.binance.com/api/v3/openOrders",
                         params={"symbol": _BS, "timestamp": _ts4,
                                 "recvWindow": 5000, "signature": _sig4},
                         headers={"X-MBX-APIKEY": _creds4["binance"]["api_key"]},
                         timeout=15)
             _ord_bin = _r4.json()
-    
-            _buy_cerca = _tiene_cerca(_ord_bin, "BUY", 0.03)
-            _sell_cerca = _tiene_cerca(_ord_bin, "SELL", 0.03)
-    
-            if not _buy_cerca or not _sell_cerca:
-                logger("PMM sin ordenes cerca del mid: buy_cerca=%s sell_cerca=%s mercado=%.8f -> COLGADO"
-                       % (_buy_cerca, _sell_cerca, _market_price))
+            _buy_cerca_b = _tiene_cerca(_ord_bin, "BUY", _market_price_b, 0.03)
+            _sell_cerca_b = _tiene_cerca(_ord_bin, "SELL", _market_price_b, 0.03)
+
+            # ---------- OKX ----------
+            _path_o = "/api/v5/trade/orders-pending?instType=SPOT&instId=%s" % _OKI
+            _r5 = _req4.get("https://www.okx.com" + _path_o,
+                       headers=_okx_headers(_creds4, "GET", _path_o),
+                       timeout=15)
+            _ord_okx = _r5.json().get("data", [])
+            _buy_cerca_o = _tiene_cerca(_ord_okx, "BUY", _market_price_o, 0.03)
+            _sell_cerca_o = _tiene_cerca(_ord_okx, "SELL", _market_price_o, 0.03)
+
+            _bin_ok = _buy_cerca_b and _sell_cerca_b
+            _okx_ok = _buy_cerca_o and _sell_cerca_o
+
+            if not _bin_ok or not _okx_ok:
+                logger("PMM sin ordenes cerca del mid: BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> COLGADO"
+                       % (_buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
                 bot_stuck = True
                 bot_up = False
         except Exception as _e4:
