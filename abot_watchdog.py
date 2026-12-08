@@ -394,7 +394,9 @@ def ensure_once(logger=log) -> dict:
 
     # Deteccion de ordenes PMM desfasadas del precio de mercado.
     # Si no hay ordenes de compra ni venta dentro de +-3% del precio de mercado
-    # en BINANCE O OKX, reiniciar a costo cero. Periodo de gracia de 60s despues de reinicio.
+    # en BINANCE O OKX, verificar si el bot sigue creando ordenes activamente.
+    # Si tiene actividad reciente, NO reiniciar (solo el precio se movio).
+    # Solo reiniciar a costo cero si NO hay actividad reciente ni ordenes cerca del mid.
     if bot_up and not bot_stuck and time.time() - state.get("last_bot_start", 0) >= 60:
         try:
             import hmac as _hmac, hashlib as _hashlib
@@ -412,6 +414,29 @@ def ensure_once(logger=log) -> dict:
                     _p = float(_o.get("price", _o.get("px", 0)) or 0)
                     if _p > 0 and abs(_p - _market_price) / _market_price <= _umbral:
                         return True
+                return False
+
+            def _tiene_actividad_reciente():
+                # Verificar si el bot ha creado ordenes en los ultimos 10 minutos
+                try:
+                    bot_log = BASE_DIR / "logs" / "logs_conf_v6_global.log"
+                    if not bot_log.exists():
+                        return False
+                    size = bot_log.stat().st_size
+                    with open(bot_log, "rb") as f:
+                        f.seek(max(0, size - 200000))
+                        tail = f.read().decode("utf-8", "replace")
+                    ahora = _time.time()
+                    for linea in tail.splitlines():
+                        if "Created" in linea and ("order" in linea.lower()):
+                            import re as _re2
+                            m = _re2.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", linea)
+                            if m:
+                                ts_orden = _time.mktime(_time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"))
+                                if ahora - ts_orden <= 600:  # 10 minutos
+                                    return True
+                except Exception:
+                    pass
                 return False
 
             # Precio de mercado actual (Binance y OKX)
@@ -450,10 +475,16 @@ def ensure_once(logger=log) -> dict:
             _okx_ok = _buy_cerca_o and _sell_cerca_o
 
             if not _bin_ok or not _okx_ok:
-                logger("PMM sin ordenes cerca del mid: BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> COLGADO"
-                       % (_buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
-                bot_stuck = True
-                bot_up = False
+                # Hay ordenes lejos del mid. Verificar si el bot esta creando ordenes activamente.
+                _tiene_actividad = _tiene_actividad_reciente()
+                if _tiene_actividad:
+                    logger("PMM con ordenes lejos del mid pero con actividad reciente: BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> NO reiniciar (bot activo)"
+                           % (_buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
+                else:
+                    logger("PMM sin ordenes cerca del mid y SIN actividad reciente: BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> COLGADO"
+                           % (_buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
+                    bot_stuck = True
+                    bot_up = False
         except Exception as _e4:
             logger("[WARN] check ordenes PMM cerca del mid fallo: %s" % _e4)
 
