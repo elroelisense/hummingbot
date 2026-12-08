@@ -398,11 +398,14 @@ def ensure_once(logger=log) -> dict:
     if bot_up and not bot_stuck and time.time() - state.get("last_bot_start", 0) >= 60:
         try:
             import hmac as _hmac, hashlib as _hashlib
+            import time as _time
             import requests as _req4
             from abot_common import load_credentials as _lc, BINANCE_SYMBOL as _BS, OKX_INST as _OKI, _okx_headers
             _creds4 = _lc()
 
             def _tiene_cerca(_ordenes, _lado, _market_price, _umbral=0.03):
+                if not _ordenes or _market_price <= 0:
+                    return False
                 for _o in _ordenes:
                     if str(_o.get("side", "")).upper() != _lado.upper():
                         continue
