@@ -395,8 +395,8 @@ def ensure_once(logger=log) -> dict:
     # Deteccion de ordenes PMM desfasadas del precio de mercado.
     # Si no hay ordenes de compra ni venta dentro de +-3% del precio de mercado
     # en BINANCE O OKX, verificar si el bot sigue creando ordenes activamente.
-    # Si tiene actividad reciente, NO reiniciar (solo el precio se movio).
-    # Solo reiniciar a costo cero si NO hay actividad reciente ni ordenes cerca del mid.
+    # Si tiene actividad reciente, NO reiniciar de inmediato (puede ser movimiento normal),
+    # pero si el estado degradado persiste por 3 checks seguidos, reiniciar a costo $0.
     if bot_up and not bot_stuck and time.time() - state.get("last_bot_start", 0) >= 60:
         try:
             import hmac as _hmac, hashlib as _hashlib
@@ -475,16 +475,25 @@ def ensure_once(logger=log) -> dict:
             _okx_ok = _buy_cerca_o and _sell_cerca_o
 
             if not _bin_ok or not _okx_ok:
-                # Hay ordenes lejos del mid. Verificar si el bot esta creando ordenes activamente.
                 _tiene_actividad = _tiene_actividad_reciente()
-                if _tiene_actividad:
-                    logger("PMM con ordenes lejos del mid pero con actividad reciente: BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> NO reiniciar (bot activo)"
-                           % (_buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
+                _faltas = int(state.get("mid_missing_checks", 0)) + 1
+                state["mid_missing_checks"] = _faltas
+                save_state(state)
+                if _tiene_actividad and _faltas < 3:
+                    logger("PMM con ordenes lejos del mid pero con actividad reciente (%d/3): BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> espero confirmacion"
+                           % (_faltas, _buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
                 else:
-                    logger("PMM sin ordenes cerca del mid y SIN actividad reciente: BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> COLGADO"
-                           % (_buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
+                    motivo = "SIN actividad reciente" if not _tiene_actividad else "persistente %d/3 checks" % _faltas
+                    logger("PMM sin ordenes cerca del mid (%s): BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> COLGADO"
+                           % (motivo, _buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
+                    state["mid_missing_checks"] = 0
+                    save_state(state)
                     bot_stuck = True
                     bot_up = False
+            else:
+                if int(state.get("mid_missing_checks", 0)) != 0:
+                    state["mid_missing_checks"] = 0
+                    save_state(state)
         except Exception as _e4:
             logger("[WARN] check ordenes PMM cerca del mid fallo: %s" % _e4)
 
