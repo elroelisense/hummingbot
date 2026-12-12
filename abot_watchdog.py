@@ -479,11 +479,11 @@ def ensure_once(logger=log) -> dict:
                 _faltas = int(state.get("mid_missing_checks", 0)) + 1
                 state["mid_missing_checks"] = _faltas
                 save_state(state)
-                if _tiene_actividad and _faltas < 3:
-                    logger("PMM con ordenes lejos del mid pero con actividad reciente (%d/3): BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> espero confirmacion"
+                if _tiene_actividad and _faltas < 6:
+                    logger("PMM con ordenes lejos del mid pero con actividad reciente (%d/6, ~3 min): BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> espero confirmacion"
                            % (_faltas, _buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
                 else:
-                    motivo = "SIN actividad reciente" if not _tiene_actividad else "persistente %d/3 checks" % _faltas
+                    motivo = "SIN actividad reciente" if not _tiene_actividad else "persistente %d/6 checks (~3 min)" % _faltas
                     logger("PMM sin ordenes cerca del mid (%s): BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> COLGADO"
                            % (motivo, _buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
                     state["mid_missing_checks"] = 0
