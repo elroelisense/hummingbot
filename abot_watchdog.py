@@ -52,6 +52,9 @@ MIN_RETRY_SECONDS = 60
 MAX_RETRY_SECONDS = 900
 STABLE_SECONDS = 300
 LOG_STALE_SECONDS = 300
+# Margen tras arrancar el bot antes de evaluar si esta "colgado": un bot recien
+# lanzado tarda en cancelar ordenes huerfanas y colocar las suyas.
+STARTUP_GRACE_SECONDS = 180
 HEARTBEAT_FILE = DATA_DIR / "abot_heartbeat.txt"
 
 log = make_logger("abot_watchdog")
@@ -267,7 +270,10 @@ def ensure_once(logger=log) -> dict:
             bot_started_ts = float(_slot(state, "bot").get("last_start", 0) or 0)
             bot_start_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(bot_started_ts)) if bot_started_ts else ""
             if log_path.exists():
-                stale = time.time() - log_path.stat().st_mtime
+                # El log se reutiliza entre reinicios: medimos la inactividad
+                # desde el arranque del bot actual, no desde la ultima linea
+                # que dejo el proceso anterior.
+                stale = time.time() - max(log_path.stat().st_mtime, bot_started_ts)
                 if stale > LOG_STALE_SECONDS:
                     logger("bot vivo pero log sin actualizar hace %.0f s -> COLGADO" % stale)
                     bot_stuck = True
@@ -298,7 +304,7 @@ def ensure_once(logger=log) -> dict:
                             # Dar gracia tras un reinicio: la ultima linea de trading puede ser
                             # del bot anterior. Solo declarar colgado si el bot actual lleva
                             # >10 min vivo y aun no hay actividad.
-                            _bot_age = time.time() - state.get("last_bot_start", 0)
+                            _bot_age = (time.time() - bot_started_ts) if bot_started_ts else 0
                             if last_trading_ts and (time.time() - last_trading_ts) > 600 and _bot_age > 600:
                                 logger("bot vivo pero sin actividad de trading en %.0f min -> COLGADO" % ((time.time()-last_trading_ts)/60))
                                 bot_stuck = True
@@ -497,8 +503,28 @@ def ensure_once(logger=log) -> dict:
             _buy_cerca_o = _tiene_cerca(_ord_okx, "BUY", _market_price_o, 0.03)
             _sell_cerca_o = _tiene_cerca(_ord_okx, "SELL", _market_price_o, 0.03)
 
-            _bin_ok = _buy_cerca_b and _sell_cerca_b
-            _okx_ok = _buy_cerca_o and _sell_cerca_o
+            # El supervisor puede poner un PMM en modo solo-venta (buy_spreads: [])
+            # cuando el inventario PEPE esta alto. En ese caso el PMM NO colocara
+            # compras cerca del mid por diseno; exigirlas causaria un bucle de
+            # reinicios infinito. Leemos la config y solo exigimos los lados
+            # realmente habilitados.
+            def _sides_enabled(_fname):
+                try:
+                    import yaml as _yaml
+                    _cfg = _yaml.safe_load(
+                        (BASE_DIR / "conf" / "controllers" / _fname).read_text(encoding="utf-8")
+                    ) or {}
+                    _bs = _cfg.get("buy_spreads") or []
+                    _ss = _cfg.get("sell_spreads") or []
+                    return (len(_bs) > 0, len(_ss) > 0)
+                except Exception:
+                    return (True, True)
+
+            _bin_buy_en, _bin_sell_en = _sides_enabled("conf_pmm_binance_v6.yml")
+            _okx_buy_en, _okx_sell_en = _sides_enabled("conf_pmm_okx_v6.yml")
+
+            _bin_ok = (not _bin_buy_en or _buy_cerca_b) and (not _bin_sell_en or _sell_cerca_b)
+            _okx_ok = (not _okx_buy_en or _buy_cerca_o) and (not _okx_sell_en or _sell_cerca_o)
 
             if not _bin_ok or not _okx_ok:
                 _tiene_actividad = _tiene_actividad_reciente()
@@ -506,12 +532,12 @@ def ensure_once(logger=log) -> dict:
                 state["mid_missing_checks"] = _faltas
                 save_state(state)
                 if _tiene_actividad and _faltas < 6:
-                    logger("PMM con ordenes lejos del mid pero con actividad reciente (%d/6, ~3 min): BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> espero confirmacion"
-                           % (_faltas, _buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
+                    logger("PMM con ordenes lejos del mid pero con actividad reciente (%d/6, ~3 min): BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f -> espero confirmacion"
+                           % (_faltas, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
                 else:
                     motivo = "SIN actividad reciente" if not _tiene_actividad else "persistente %d/6 checks (~3 min)" % _faltas
-                    logger("PMM sin ordenes cerca del mid (%s): BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> COLGADO"
-                           % (motivo, _buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
+                    logger("PMM sin ordenes cerca del mid (%s): BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f -> COLGADO"
+                           % (motivo, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
                     state["mid_missing_checks"] = 0
                     save_state(state)
                     bot_stuck = True
