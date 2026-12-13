@@ -323,9 +323,21 @@ def ensure_once(logger=log) -> dict:
     # Si el bot esta colgado: matarlo, cancelar ordenes huérfanas, resetear backoff.
     if bot_stuck:
         pids = bot_pids()
+        # El Hummingbot corre dentro de abot_run_bot.py (wrapper); hay que matar
+        # tambien el wrapper, o el lock queda tomado y el relanzamiento no arranca
+        # (bucle de intentos cada 3 min sin reinicio real).
+        try:
+            import re as _rew
+            _wpat = _rew.compile(r"abot_run_bot\.py", _rew.IGNORECASE)
+            for _wp in list_python_processes():
+                _wpid, _wcmd = _wp
+                if _wpat.search(_wcmd or "") and _wpid not in pids:
+                    pids.append(_wpid)
+        except Exception as _ew:
+            logger("[WARN] no pude detectar wrapper abot_run_bot: %s" % _ew)
         for pid in pids:
             try:
-                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=30)
+                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=30)
                 logger("bot colgado (PID %d) terminado" % pid)
             except Exception as e:
                 logger("[WARN] no se pudo matar PID %d: %s" % (pid, e))
