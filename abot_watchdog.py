@@ -261,6 +261,11 @@ def ensure_once(logger=log) -> dict:
     if bot_up:
         try:
             log_path = BASE_DIR / "logs" / "logs_conf_v6_global.log"
+            # El log se reutiliza entre reinicios: solo cuentan las lineas
+            # posteriores al arranque del bot actual. Si el bot lleva menos de
+            # 10 min vivo, aun no puede tener actividad propia: no lo matamos.
+            bot_started_ts = float(_slot(state, "bot").get("last_start", 0) or 0)
+            bot_start_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(bot_started_ts)) if bot_started_ts else ""
             if log_path.exists():
                 stale = time.time() - log_path.stat().st_mtime
                 if stale > LOG_STALE_SECONDS:
@@ -279,6 +284,9 @@ def ensure_once(logger=log) -> dict:
                             tail = f.read().decode("utf-8", "replace")
                         trading_keywords = ("Created", "filled", "Filled", "OrderCreated", "OrderFilled", "completely filled")
                         trading_lines = [l for l in tail.splitlines() if any(k in l for k in trading_keywords)]
+                        # Descartar lineas anteriores al arranque del bot actual
+                        if bot_start_str:
+                            trading_lines = [l for l in trading_lines if l[:19] > bot_start_str]
                         if trading_lines:
                             last_trading_ts = None
                             for l in reversed(trading_lines):
@@ -287,12 +295,18 @@ def ensure_once(logger=log) -> dict:
                                     import datetime
                                     last_trading_ts = datetime.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
                                     break
-                            if last_trading_ts and (time.time() - last_trading_ts) > 600:
+                            # Dar gracia tras un reinicio: la ultima linea de trading puede ser
+                            # del bot anterior. Solo declarar colgado si el bot actual lleva
+                            # >10 min vivo y aun no hay actividad.
+                            _bot_age = time.time() - state.get("last_bot_start", 0)
+                            if last_trading_ts and (time.time() - last_trading_ts) > 600 and _bot_age > 600:
                                 logger("bot vivo pero sin actividad de trading en %.0f min -> COLGADO" % ((time.time()-last_trading_ts)/60))
                                 bot_stuck = True
                                 bot_up = False
                         # Detectar loop de "Not enough budget"
                         budget_errors = [l for l in tail.splitlines() if "Not enough budget" in l]
+                        if bot_start_str:
+                            budget_errors = [l for l in budget_errors if l[:19] > bot_start_str]
                         if len(budget_errors) > 10:
                             last_success = None
                             for l in reversed(tail.splitlines()):
