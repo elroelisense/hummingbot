@@ -429,7 +429,10 @@ def ensure_once(logger=log) -> dict:
     # en BINANCE O OKX, verificar si el bot sigue creando ordenes activamente.
     # Si tiene actividad reciente, NO reiniciar de inmediato (puede ser movimiento normal),
     # pero si el estado degradado persiste por 3 checks seguidos, reiniciar a costo $0.
-    if bot_up and not bot_stuck and time.time() - state.get("last_bot_start", 0) >= 60:
+    # Damos un margen desde el arranque: un bot recien lanzado todavia no coloco
+    # sus ordenes, asi que no puede evaluarse su PMM.
+    _bot_started_mid = float(_slot(state, "bot").get("last_start", 0) or 0)
+    if bot_up and not bot_stuck and (time.time() - _bot_started_mid) >= STARTUP_GRACE_SECONDS:
         try:
             import hmac as _hmac, hashlib as _hashlib
             import time as _time
