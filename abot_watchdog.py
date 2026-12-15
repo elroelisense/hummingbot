@@ -544,14 +544,61 @@ def ensure_once(logger=log) -> dict:
                            % (_faltas, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
                 else:
                     motivo = "SIN actividad reciente" if not _tiene_actividad else "persistente %d/6 checks (~3 min)" % _faltas
-                    # Solo AVISAR/REINICIAR si el bot realmente NO esta corriendo.
-                    # Si el proceso sigue vivo, es desfase de ordenes (falso positivo) -> solo log.
-                    if bot_is_running():
-                        logger("[WARN] PMM sin ordenes cerca del mid (%s) pero bot VIVO (PID %s) - NO reinicio ni aviso: BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f"
+                    if bot_is_running() and _tiene_actividad:
+                        # Bot vivo y con actividad reciente: desfase temporal por movimiento de precio.
+                        # No reiniciar ni avisar (falso positivo).
+                        logger("[WARN] PMM sin ordenes cerca del mid (%s) pero bot VIVO con actividad (PID %s) - NO reinicio ni aviso: BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f"
                                % (motivo, bot_pids(), _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
                         state["mid_missing_checks"] = 0
                         save_state(state)
+                    elif bot_is_running() and (not _tiene_actividad):
+                        # Bot vivo pero SIN actividad reciente y ordenes lejos del mid: colgado real.
+                        # Reinicio real (kill + cancel huérfanas $0 + relanzar) + aviso.
+                        logger("PMM sin ordenes cerca del mid (%s) y bot VIVO sin actividad (PID %s) -> COLGADO REAL, reinicio: BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f"
+                               % (motivo, bot_pids(), _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
+                        state["mid_missing_checks"] = 0
+                        pids = bot_pids()
+                        try:
+                            import re as _rew
+                            _wpat = _rew.compile(r"abot_run_bot\.py", _rew.IGNORECASE)
+                            for _wpid, _wcmd in list_python_processes():
+                                if _wpat.search(_wcmd or "") and _wpid not in pids:
+                                    pids.append(_wpid)
+                        except Exception:
+                            pass
+                        for pid in pids:
+                            try:
+                                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                                logger("bot colgado (PID %d) terminado" % pid)
+                            except Exception as e:
+                                logger("[WARN] no se pudo matar PID %d: %s" % (pid, e))
+                        time.sleep(5)
+                        try:
+                            sys.path.insert(0, str(BASE_DIR))
+                            from abot_common import cancel_open_orders
+                            n = cancel_open_orders(logger)
+                            if n:
+                                logger("canceladas %d ordenes PMM huérfanas" % n)
+                        except Exception as e:
+                            logger("[WARN] cancel_open_orders fallo: %s" % e)
+                        telegram("[ABOT] Bot colgado real (sin actividad + ordenes lejos del mid). Reiniciado. Ordenes PMM canceladas (coste $0).")
+                        # relanzar directo (ya matamos el proceso; start_bot() tiene guardia por si queda vivo)
+                        slot = _slot(state, "bot")
+                        slot["last_start"] = time.time()
+                        slot["failures"] = slot.get("failures", 0) + 1
+                        try:
+                            subprocess.Popen([bot_pythonw(), str(BASE_DIR / "abot_run_bot.py")],
+                                             cwd=str(BASE_DIR), creationflags=CREATE_NO_WINDOW)
+                            log("bot relanzado tras colgado real (intento %d)" % slot["failures"])
+                        except Exception as e:
+                            log("[ERROR] no pude relanzar bot: %s" % e)
+                        result["bot"] = "starting"
+                        _write_heartbeat()
+                        save_state(state)
+                        return result
                     else:
+                        # Bot no esta corriendo: relanzar (real).
                         logger("PMM sin ordenes cerca del mid (%s): BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f -> COLGADO"
                                % (motivo, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
                         state["mid_missing_checks"] = 0
