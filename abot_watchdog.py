@@ -88,6 +88,10 @@ def _retry_delay(slot: dict) -> int:
 
 
 def start_bot(state: dict) -> bool:
+    # No relanzar ni alertar si el bot YA esta corriendo (evita falsos positivos).
+    if bot_is_running():
+        log("start_bot: bot ya esta corriendo, no se relanza ni se avisa")
+        return False
     slot = _slot(state, "bot")
     now = time.time()
     if now - slot.get("last_start", 0) < _retry_delay(slot):
@@ -104,8 +108,9 @@ def start_bot(state: dict) -> bool:
     except Exception as e:
         log("[ERROR] no pude lanzar abot_run_bot.py: %s" % e)
         return False
+    # Avisar solo cuando realmente se lanzo un reinicio (bot estaba caido)
     if slot["failures"] == 1:
-        telegram("[ABOT] Hummingbot estaba caido. Relanzando.")
+        telegram("[ABOT] Hummingbot estaba caido (confirmado). Relanzando.")
     elif slot["failures"] >= 3 and not slot.get("alerted"):
         slot["alerted"] = True
         telegram("[ABOT] Hummingbot lleva %d intentos sin levantar. Revisa logs/abot_bot.log" % slot["failures"])
@@ -539,12 +544,20 @@ def ensure_once(logger=log) -> dict:
                            % (_faltas, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
                 else:
                     motivo = "SIN actividad reciente" if not _tiene_actividad else "persistente %d/6 checks (~3 min)" % _faltas
-                    logger("PMM sin ordenes cerca del mid (%s): BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f -> COLGADO"
-                           % (motivo, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
-                    state["mid_missing_checks"] = 0
-                    save_state(state)
-                    bot_stuck = True
-                    bot_up = False
+                    # Solo AVISAR/REINICIAR si el bot realmente NO esta corriendo.
+                    # Si el proceso sigue vivo, es desfase de ordenes (falso positivo) -> solo log.
+                    if bot_is_running():
+                        logger("[WARN] PMM sin ordenes cerca del mid (%s) pero bot VIVO (PID %s) - NO reinicio ni aviso: BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f"
+                               % (motivo, bot_pids(), _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
+                        state["mid_missing_checks"] = 0
+                        save_state(state)
+                    else:
+                        logger("PMM sin ordenes cerca del mid (%s): BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f -> COLGADO"
+                               % (motivo, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
+                        state["mid_missing_checks"] = 0
+                        save_state(state)
+                        bot_stuck = True
+                        bot_up = False
             else:
                 if int(state.get("mid_missing_checks", 0)) != 0:
                     state["mid_missing_checks"] = 0
