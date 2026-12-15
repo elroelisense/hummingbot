@@ -290,18 +290,48 @@ class TelegramNotifier(ControllerBase):
             try:
                 con = sqlite3.connect(db)
                 rows = con.execute(
-                    "SELECT timestamp, trade_type, market, symbol, order_id FROM TradeFill ORDER BY timestamp"
+                    "SELECT timestamp, trade_type, order_type, market, symbol, amount, price, order_id FROM TradeFill ORDER BY timestamp"
                 ).fetchall()
                 con.close()
             except Exception:
                 continue
-            for ts, side, market, symbol, oid in rows:
+            for ts, side, order_type, market, symbol, amount, price, oid in rows:
                 key = (os.path.basename(db), ts, oid)
                 if key in self._seen:
                     continue
                 self._seen.add(key)
-                icono = "🟢" if "BUY" in str(side).upper() else "🔴"
-                self._send(f"{icono} <b>FILL {side}</b> {symbol} en {market}")
+                es_compra = "BUY" in str(side).upper()
+                lado = "COMPRA" if es_compra else "VENTA"
+                accion = "Compraste" if es_compra else "Vendiste"
+                icono = "\U0001F7E2" if es_compra else "\U0001F534"
+                tipo = str(order_type or "LIMIT").upper()
+                # precio real: la columna price en DB viene mal escalada; usamos mid actual como referencia
+                precio_txt = ""
+                mid = 0.0
+                try:
+                    mid = float(self.market_data_provider.get_price_by_type(market, symbol, PriceType.MidPrice) or 0)
+                    if mid > 0:
+                        precio_txt = f"{mid:.8f} USDT"
+                except Exception:
+                    mid = 0.0
+                # cantidad PEPE (DB escala amount/1e6)
+                cant_txt = ""
+                try:
+                    amt_pepe = float(amount) / 1e6
+                    if mid > 0:
+                        usdt_val = amt_pepe * mid
+                        cant_txt = f" | Cantidad: {amt_pepe:,.0f} PEPE (~{usdt_val:.2f} USDT)"
+                    else:
+                        cant_txt = f" | Cantidad: {amt_pepe:,.0f} PEPE"
+                except Exception:
+                    pass
+                precio_linea = f"\nPrecio ({'compra' if es_compra else 'venta'}): {precio_txt}" if precio_txt else ""
+                self._send(
+                    f"{icono} <b>{lado} ejecutada</b> ({tipo})\n"
+                    f"Par: {symbol} en {market}"
+                    f"{precio_linea}"
+                    f"{cant_txt}"
+                )
         return []
 
     def to_format_status(self) -> List[str]:
