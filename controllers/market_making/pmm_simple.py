@@ -58,8 +58,9 @@ class PMMSimpleController(MarketMakingControllerBase):
                     continue
                 current_price = Decimal(str(executor.config.entry_price))
                 drift = abs(current_price - desired_price) / desired_price
-                # Recentrar si el precio deseado se movió >= 0.25% respecto a la orden puesta
-                if drift >= Decimal("0.0025"):
+                # Recentrar solo si el desfasaje es real (>0.8%, ~1.6 spreads).
+                # Umbral bajo (0.25%) hacia "perseguir" el precio en tendencia y mata los fills.
+                if drift >= Decimal("0.008"):
                     actions.append(StopExecutorAction(controller_id=self.config.id, executor_id=executor.id))
             except Exception:
                 continue
