@@ -134,8 +134,8 @@ BINANCE_SYMBOL = "PEPEUSDT"
 OKX_INST = "PEPE-USDT"
 
 # --- Gestión de capital ------------------------------------------------------
-FREE_USE_PCT = 0.80        # usamos como máximo el 80% del USDT libre
-MAX_QUOTE = 24.0           # tope por controller (USDT) - subido de 16 a 24 para mayor $/fill en Binance
+FREE_USE_PCT = 0.86        # usamos como máximo el 86% del USDT libre
+MAX_QUOTE = 30.0           # tope por controller (USDT) - subido de 24 a 30 para mayor $/fill en Binance
 SELL_QUOTE_TARGET = 12.0   # notional de venta cuando las compras estan pausadas - subido a 12
 AGGRESSIVE_SELL_QUOTE = 12.0  # notional de venta cuando inventario crítico (>90% PEPE) - subido de 8.0
 MIN_BUY_BINANCE = 1.20     # minNotional Binance = 1.00 USDT (+ margen)
@@ -680,7 +680,7 @@ def rebalance_inventory(creds: Dict, global_inv_pct: float,
         return False
 
     last = state.get("last_rebalance", 0)
-    if time.time() - last < 1800:
+    if time.time() - last < 2700:
         return False
 
     bal_b = binance_balances(creds)
