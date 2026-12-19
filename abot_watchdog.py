@@ -499,8 +499,10 @@ def ensure_once(logger=log) -> dict:
                         headers={"X-MBX-APIKEY": _creds4["binance"]["api_key"]},
                         timeout=15)
             _ord_bin = _r4.json()
-            _buy_cerca_b = _tiene_cerca(_ord_bin, "BUY", _market_price_b, 0.03)
-            _sell_cerca_b = _tiene_cerca(_ord_bin, "SELL", _market_price_b, 0.03)
+            # Umbral 1.2%: el nivel de 0.5% debe estar cerca; 3% era demasiado laxo y dejaba
+            # pasar deriva/stale (un nivel 1% corrido a 2% contaba como "cerca").
+            _buy_cerca_b = _tiene_cerca(_ord_bin, "BUY", _market_price_b, 0.012)
+            _sell_cerca_b = _tiene_cerca(_ord_bin, "SELL", _market_price_b, 0.012)
 
             # ---------- OKX ----------
             _path_o = "/api/v5/trade/orders-pending?instType=SPOT&instId=%s" % _OKI
@@ -508,8 +510,8 @@ def ensure_once(logger=log) -> dict:
                        headers=_okx_headers(_creds4, "GET", _path_o),
                        timeout=15)
             _ord_okx = _r5.json().get("data", [])
-            _buy_cerca_o = _tiene_cerca(_ord_okx, "BUY", _market_price_o, 0.03)
-            _sell_cerca_o = _tiene_cerca(_ord_okx, "SELL", _market_price_o, 0.03)
+            _buy_cerca_o = _tiene_cerca(_ord_okx, "BUY", _market_price_o, 0.012)
+            _sell_cerca_o = _tiene_cerca(_ord_okx, "SELL", _market_price_o, 0.012)
 
             # El supervisor puede poner un PMM en modo solo-venta (buy_spreads: [])
             # cuando el inventario PEPE esta alto. En ese caso el PMM NO colocara
