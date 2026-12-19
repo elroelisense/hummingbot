@@ -140,8 +140,13 @@ SELL_QUOTE_TARGET = 12.0   # notional de venta cuando las compras estan pausadas
 AGGRESSIVE_SELL_QUOTE = 12.0  # notional de venta cuando inventario crítico (>90% PEPE) - subido de 8.0
 MIN_BUY_BINANCE = 1.20     # minNotional Binance = 1.00 USDT (+ margen)
 MIN_BUY_OKX = 0.60         # minSz OKX = 100.000 PEPE (~0.46 USDT)
-MAX_INVENTORY_PCT = 0.85   # si PEPE > 85% del portafolio -> pausar compras
-CRITICAL_INVENTORY_PCT = 0.85  # si PEPE > 85% -> vender agresivamente (bajado para OKX)
+# Umbrales por exchange (Binance=grid ambos lados, OKX=defensivo)
+INVENTORY_PCT_BY_EXCHANGE = {
+    "binance": {"max": 0.92, "critical": 0.92},
+    "okx":     {"max": 0.85, "critical": 0.85},
+}
+MAX_INVENTORY_PCT = 0.85   # default (fallback)
+CRITICAL_INVENTORY_PCT = 0.85  # default (fallback)
 LOW_INVENTORY_PCT = 0.70   # si PEPE < 70% -> acumular (más compra)
 
 # --- Detección de régimen ----------------------------------------------------
@@ -560,13 +565,18 @@ def compute_settings(exchange: str, bal: Dict, regime: str, vol: float,
     # Escalar notional por volatilidad
     vol_mult = max(1.0, min(1.5, vol / VOL_BASE_5M if VOL_BASE_5M else 1.0))
 
+    # Umbrales por exchange (Binance=grid, OKX=defensivo)
+    _th = INVENTORY_PCT_BY_EXCHANGE.get(exchange, {"max": MAX_INVENTORY_PCT, "critical": CRITICAL_INVENTORY_PCT})
+    _max_inv = float(_th.get("max", MAX_INVENTORY_PCT))
+    _crit_inv = float(_th.get("critical", CRITICAL_INVENTORY_PCT))
+
     # Determinar modo de rebalanceo segun inventario (per-exchange)
     rebalance_mode = "normal"
     if regime == "CRASH":
         rebalance_mode = "crash"
-    elif exchange_inv_pct > CRITICAL_INVENTORY_PCT:
+    elif exchange_inv_pct > _crit_inv:
         rebalance_mode = "aggressive_sell"
-    elif exchange_inv_pct > MAX_INVENTORY_PCT:
+    elif exchange_inv_pct > _max_inv:
         rebalance_mode = "sell_only"
     elif exchange_inv_pct <= LOW_INVENTORY_PCT:
         rebalance_mode = "accumulate"
@@ -583,10 +593,10 @@ def compute_settings(exchange: str, bal: Dict, regime: str, vol: float,
     pause_reason = ""
     if regime == "CRASH":
         pause_reason = "CRASH: no comprar en caida libre"
-    elif exchange_inv_pct > CRITICAL_INVENTORY_PCT:
-        pause_reason = "inventario PEPE CRITICO %.1f%% > %.0f%% (este exchange)" % (exchange_inv_pct*100, CRITICAL_INVENTORY_PCT*100)
-    elif exchange_inv_pct > MAX_INVENTORY_PCT:
-        pause_reason = "inventario PEPE alto %.1f%% > %.0f%% (este exchange)" % (exchange_inv_pct*100, MAX_INVENTORY_PCT*100)
+    elif exchange_inv_pct > _crit_inv:
+        pause_reason = "inventario PEPE CRITICO %.1f%% > %.0f%% (este exchange)" % (exchange_inv_pct*100, _crit_inv*100)
+    elif exchange_inv_pct > _max_inv:
+        pause_reason = "inventario PEPE alto %.1f%% > %.0f%% (este exchange)" % (exchange_inv_pct*100, _max_inv*100)
     elif usdt_free < max(min_buy, total_prelim):
         pause_reason = "USDT libre %.2f < minimo %.2f" % (usdt_free, max(min_buy, total_prelim))
 
