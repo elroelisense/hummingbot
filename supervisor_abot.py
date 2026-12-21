@@ -635,9 +635,9 @@ def compute_settings(exchange: str, bal: Dict, regime: str, vol: float,
     total = round(total * vol_mult, 2)
     total = max(2.0, min(MAX_QUOTE, total))
     buy_sp1 = buy_spread
-    buy_sp2 = round(buy_spread * 2.0, 4)
+    buy_sp2 = round(buy_spread * 1.6, 4)   # 0.5%/0.8% en SIDEWAYS (nivel 2 mas cercano, mas fills)
     sell_sp1 = sell_spread
-    sell_sp2 = round(sell_spread * 2.0, 4)
+    sell_sp2 = round(sell_spread * 1.6, 4)
     settings = {
         "total_amount_quote": total,
         "buy_spreads": [buy_sp1, buy_sp2],
