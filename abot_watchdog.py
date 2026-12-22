@@ -499,6 +499,9 @@ def ensure_once(logger=log) -> dict:
                         headers={"X-MBX-APIKEY": _creds4["binance"]["api_key"]},
                         timeout=15)
             _ord_bin = _r4.json()
+            if not isinstance(_ord_bin, list):
+                # Respuesta de error (401/IP whitelist/etc.) -> no podemos evaluar; saltar check.
+                raise RuntimeError("binance openOrders error: %s" % str(_ord_bin)[:200])
             # Umbral 1.2%: el nivel de 0.5% debe estar cerca; 3% era demasiado laxo y dejaba
             # pasar deriva/stale (un nivel 1% corrido a 2% contaba como "cerca").
             _buy_cerca_b = _tiene_cerca(_ord_bin, "BUY", _market_price_b, 0.012)
@@ -509,7 +512,12 @@ def ensure_once(logger=log) -> dict:
             _r5 = _req4.get("https://www.okx.com" + _path_o,
                        headers=_okx_headers(_creds4, "GET", _path_o),
                        timeout=15)
-            _ord_okx = _r5.json().get("data", [])
+            _ord_okx_raw = _r5.json()
+            _ord_okx = _ord_okx_raw.get("data", []) if isinstance(_ord_okx_raw, dict) else []
+            if isinstance(_ord_okx_raw, dict) and str(_ord_okx_raw.get('code','0')) != '0':
+                raise RuntimeError("okx orders-pending error: %s" % str(_ord_okx_raw)[:200])
+            if not isinstance(_ord_okx, list):
+                _ord_okx = []
             _buy_cerca_o = _tiene_cerca(_ord_okx, "BUY", _market_price_o, 0.012)
             _sell_cerca_o = _tiene_cerca(_ord_okx, "SELL", _market_price_o, 0.012)
 
