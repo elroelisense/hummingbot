@@ -58,9 +58,10 @@ class PMMSimpleController(MarketMakingControllerBase):
                     continue
                 current_price = Decimal(str(executor.config.entry_price))
                 drift = abs(current_price - desired_price) / desired_price
-                # Recentrar solo si el desfasaje es real (>=0.5%, ~1 spread).
-                # 0.25% perseguía el precio (mataba fills); 0.8% dejaba el nivel de 1% laggeado.
-                if drift >= Decimal("0.005"):
+                # Recentrar solo si el desfasaje supera el nivel 2 (0.8%):
+                # 0.5% perseguía el precio antes de que el nivel 1 (~0.64%) pudiera llenar.
+                # 1.0% > spread nivel 2 y < umbral watchdog (1.2% cerca del mid).
+                if drift >= Decimal("0.010"):
                     actions.append(StopExecutorAction(controller_id=self.config.id, executor_id=executor.id))
             except Exception:
                 continue
