@@ -317,7 +317,7 @@ def binance_balances(creds: Dict) -> Optional[Dict]:
         return None
 
 
-def _okx_headers(creds: Dict, method: str, path: str) -> Dict[str, str]:
+def _okx_headers(creds: Dict, method: str, path: str, body: str = "") -> Dict[str, str]:
     key = creds["okx"]["api_key"]
     secret = creds["okx"]["secret_key"]
     passphrase = creds["okx"]["passphrase"]
@@ -325,8 +325,9 @@ def _okx_headers(creds: Dict, method: str, path: str) -> Dict[str, str]:
     # usa el conector oficial de Hummingbot en okx_auth.py.
     ts = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
     ts = ts.replace("+00:00", "Z")
+    prehash = ts + method + path + (body or "")
     sign = base64.b64encode(
-        hmac.new(secret.encode(), (ts + method + path).encode(), hashlib.sha256).digest()
+        hmac.new(secret.encode(), prehash.encode(), hashlib.sha256).digest()
     ).decode()
     return {
         "OK-ACCESS-KEY": key,
