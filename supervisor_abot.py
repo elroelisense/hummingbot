@@ -437,7 +437,7 @@ def detect_regime(closes: list) -> Dict:
 def regime_spreads(regime: str, vol: float) -> Tuple[float, float]:
     """Spreads base (buy, sell) según régimen, escalados por volatilidad."""
     base = {
-        "SIDEWAYS": (0.004, 0.004),   # ajustado para más rotación en rango chico
+        "SIDEWAYS": (0.005, 0.005),
         "BULLISH": (0.003, 0.012),   # comprar rápido, vender caro
         "BEARISH": (0.010, 0.004),   # comprar lejos, salir rápido
         "CRASH": (0.020, 0.006),
