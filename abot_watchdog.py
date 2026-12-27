@@ -547,18 +547,36 @@ def ensure_once(logger=log) -> dict:
             if not _bin_ok or not _okx_ok:
                 _tiene_actividad = _tiene_actividad_reciente()
                 _faltas = int(state.get("mid_missing_checks", 0)) + 1
+                _ref_precio = float(state.get("mid_missing_ref_price", 0) or 0)
+                if _ref_precio <= 0 or _faltas <= 1:
+                    _ref_precio = _market_price_b
+                _mov = abs(_market_price_b - _ref_precio) / _ref_precio if _ref_precio > 0 else 0.0
+                # Si el mercado se esta moviendo de verdad, un lado puede quedar
+                # temporalmente sin orden cerca del mid mientras el PMM se recompone
+                # (con drift 1.0% tarda hasta ~2 min). NO es colgado: no reiniciar.
+                if _tiene_actividad and _mov >= 0.003:
+                    logger("PMM recompuesto tras movimiento de mercado (%.2f%% desde check 1, %d/8): BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> NO reinicio"
+                           % (_mov*100, _faltas, _buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
+                    state["mid_missing_checks"] = 0
+                    state["mid_missing_ref_price"] = 0.0
+                    save_state(state)
+                    _mark_stable(state, "bot", bot_up)
+                    result["bot"] = "up"
+                    return result
                 state["mid_missing_checks"] = _faltas
+                state["mid_missing_ref_price"] = _ref_precio
                 save_state(state)
-                if _tiene_actividad and _faltas < 6:
-                    logger("PMM con ordenes lejos del mid pero con actividad reciente (%d/6, ~3 min): BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f -> espero confirmacion"
-                           % (_faltas, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
+                if _tiene_actividad and _faltas < 8:
+                    logger("PMM con ordenes lejos del mid pero con actividad reciente (%d/8, ~4 min, mov=%.2f%%): BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f -> espero confirmacion"
+                           % (_faltas, _mov*100, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
                 else:
-                    motivo = "SIN actividad reciente" if not _tiene_actividad else "persistente %d/6 checks (~3 min)" % _faltas
+                    motivo = "SIN actividad reciente" if not _tiene_actividad else "persistente %d/8 checks (~4 min, precio estable)" % _faltas
                     # Persistente (6/6) o sin actividad: desfase real (feed stale / bot colgado).
                     # Reinicio REAL (kill + cancelar huerfanas $0 + relanzar) y aviso (es real).
                     logger("PMM sin ordenes cerca del mid (%s) -> COLGADO REAL, reinicio: BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f | bot_vivo=%s actividad=%s pids=%s"
                            % (motivo, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o, bot_is_running(), _tiene_actividad, bot_pids()))
                     state["mid_missing_checks"] = 0
+                    state["mid_missing_ref_price"] = 0.0
                     if bot_is_running():
                         pids = bot_pids()
                         try:
@@ -600,8 +618,9 @@ def ensure_once(logger=log) -> dict:
                     save_state(state)
                     return result
             else:
-                if int(state.get("mid_missing_checks", 0)) != 0:
+                if int(state.get("mid_missing_checks", 0)) != 0 or float(state.get("mid_missing_ref_price", 0) or 0) != 0:
                     state["mid_missing_checks"] = 0
+                    state["mid_missing_ref_price"] = 0.0
                     save_state(state)
         except Exception as _e4:
             logger("[WARN] check ordenes PMM cerca del mid fallo: %s" % _e4)
