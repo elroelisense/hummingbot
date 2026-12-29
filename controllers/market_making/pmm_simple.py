@@ -7,6 +7,7 @@ from hummingbot.strategy_v2.controllers.market_making_controller_base import (
 )
 from hummingbot.strategy_v2.executors.position_executor.data_types import PositionExecutorConfig
 from hummingbot.strategy_v2.models.executor_actions import ExecutorAction, StopExecutorAction
+from hummingbot.strategy_v2.models.executors import CloseType
 
 
 class PMMSimpleConfig(MarketMakingControllerConfigBase):
@@ -31,6 +32,27 @@ class PMMSimpleController(MarketMakingControllerBase):
             leverage=self.config.leverage,
             side=trade_type,
         )
+
+    def get_levels_to_execute(self) -> List[str]:
+        """
+        Solo bloquea un nivel la orden de entrada que sigue ABIERTA.
+
+        Un PositionExecutor cuya entrada ya lleno y espera take_profit (1.8%)
+        sigue is_active=True; la implementacion base lo cuenta como nivel
+        ocupado, por lo que NO se reposiciona la orden hasta que cierra el TP
+        y ese lado del book queda vacio cerca del mid durante minutos/horas
+        (lo que disparaba el reinicio del watchdog). Los executors con
+        posicion abierta siguen gestionando su TP por su cuenta, mientras el
+        nivel libera y coloca una orden fresca al spread vigente.
+        """
+        working_levels = self.filter_executors(
+            executors=self.executors_info,
+            filter_func=lambda x: (x.is_active and not x.is_trading)
+            or (x.close_type == CloseType.STOP_LOSS
+                and self.market_data_provider.time() - x.close_timestamp < self.config.cooldown_time),
+        )
+        working_levels_ids = [(executor.custom_info or {}).get("level_id") for executor in working_levels]
+        return self.get_not_active_levels_ids([lid for lid in working_levels_ids if lid])
 
     def executors_to_early_stop(self) -> List[ExecutorAction]:
         """
