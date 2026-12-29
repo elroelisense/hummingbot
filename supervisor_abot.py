@@ -640,6 +640,9 @@ def compute_settings(exchange: str, bal: Dict, regime: str, vol: float,
     sell_sp1 = sell_spread
     sell_sp2 = round(sell_spread * 1.6, 4)
     settings = {
+        # No cancelar ordenes sanas cada 2 min: el recenter lo gobierna
+        # unicamente pmm_simple (drift >= 1.0%). 1800s = solo respaldo.
+        "executor_refresh_time": 1800,
         "total_amount_quote": total,
         "buy_spreads": [buy_sp1, buy_sp2],
         "buy_amounts_pct": [buy_pct1, buy_pct2],
