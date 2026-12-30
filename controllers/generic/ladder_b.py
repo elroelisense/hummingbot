@@ -45,6 +45,33 @@ class LadderB(ControllerBase):
         self.config = config
         self._last_refresh_ts: float = 0.0
         self._needs_create: bool = False   # True = cancelar primero, crear despues
+        self._last_skip_log: float = 0.0
+
+    def _fit_amount(self, price: Decimal, amount: Decimal) -> Decimal:
+        """Limita el tamano del nivel al balance realmente libre (evita -2010)."""
+        base, quote = self.config.trading_pair.split("-")
+        try:
+            if self.config.side == TradeType.SELL:
+                available = Decimal(str(self.market_data_provider.get_available_balance(
+                    self.config.connector_name, base))) * Decimal("0.98")
+                max_amount = available
+            else:
+                available = Decimal(str(self.market_data_provider.get_available_balance(
+                    self.config.connector_name, quote))) * Decimal("0.98")
+                max_amount = available / price if price > 0 else Decimal("0")
+        except Exception as exc:
+            self.logger().warning(f"Ladder {self.config.id}: no pude leer balance ({exc}); omito nivel")
+            return Decimal("0")
+        if amount > max_amount:
+            import time
+            if time.time() - self._last_skip_log > 60:
+                self._last_skip_log = time.time()
+                self.logger().warning(
+                    f"Ladder {self.config.id}: balance libre limita {self.config.side.name} "
+                    f"a {max_amount:.2f} (config {amount})"
+                )
+            return max_amount
+        return amount
 
     async def update_processed_data(self):
         mid = self.market_data_provider.get_price_by_type(
@@ -130,7 +157,12 @@ class LadderB(ControllerBase):
                 amount = self.market_data_provider.quantize_order_amount(
                     self.config.connector_name, self.config.trading_pair, lvl.amount
                 )
-                if amount <= 0 or price <= 0:
+                if price <= 0:
+                    continue
+                amount = self.market_data_provider.quantize_order_amount(
+                    self.config.connector_name, self.config.trading_pair, self._fit_amount(price, amount)
+                )
+                if amount <= 0:
                     continue
                 cfg = OrderExecutorConfig(
                     timestamp=self.market_data_provider.time(),

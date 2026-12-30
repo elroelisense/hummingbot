@@ -1,13 +1,22 @@
+import time
+from collections import Counter
 from decimal import Decimal
 from typing import List
 
+from hummingbot.core.data_type.common import TradeType
 from hummingbot.strategy_v2.controllers.market_making_controller_base import (
     MarketMakingControllerBase,
     MarketMakingControllerConfigBase,
 )
 from hummingbot.strategy_v2.executors.position_executor.data_types import PositionExecutorConfig
-from hummingbot.strategy_v2.models.executor_actions import ExecutorAction, StopExecutorAction
+from hummingbot.strategy_v2.models.executor_actions import CreateExecutorAction, ExecutorAction, StopExecutorAction
 from hummingbot.strategy_v2.models.executors import CloseType
+
+# Maximos executors llenos esperando take_profit por nivel. Con TP 1.8% las
+# posiciones tardan en cerrar; sin tope se apilan, bloquean balance y disparan
+# loops de "Not enough budget". 1 mantiene siempre una orden fresca en el nivel.
+MAX_FILLED_PER_LEVEL = 1
+BALANCE_BUFFER = Decimal("0.98")
 
 
 class PMMSimpleConfig(MarketMakingControllerConfigBase):
@@ -18,6 +27,7 @@ class PMMSimpleController(MarketMakingControllerBase):
     def __init__(self, config: PMMSimpleConfig, *args, **kwargs):
         super().__init__(config, *args, **kwargs)
         self.config = config
+        self._last_skip_log = 0.0
 
     def get_executor_config(self, level_id: str, price: Decimal, amount: Decimal):
         trade_type = self.get_trade_type_from_level_id(level_id)
@@ -35,24 +45,63 @@ class PMMSimpleController(MarketMakingControllerBase):
 
     def get_levels_to_execute(self) -> List[str]:
         """
-        Solo bloquea un nivel la orden de entrada que sigue ABIERTA.
-
-        Un PositionExecutor cuya entrada ya lleno y espera take_profit (1.8%)
-        sigue is_active=True; la implementacion base lo cuenta como nivel
-        ocupado, por lo que NO se reposiciona la orden hasta que cierra el TP
-        y ese lado del book queda vacio cerca del mid durante minutos/horas
-        (lo que disparaba el reinicio del watchdog). Los executors con
-        posicion abierta siguen gestionando su TP por su cuenta, mientras el
-        nivel libera y coloca una orden fresca al spread vigente.
+        Un nivel queda libre para reponer su orden de entrada cuando se llena,
+        pero con tope de MAX_FILLED_PER_LEVEL posiciones esperando TP (para no
+        acumular ordenes de cierre que bloqueen todo el balance disponible).
         """
-        working_levels = self.filter_executors(
-            executors=self.executors_info,
-            filter_func=lambda x: (x.is_active and not x.is_trading)
-            or (x.close_type == CloseType.STOP_LOSS
-                and self.market_data_provider.time() - x.close_timestamp < self.config.cooldown_time),
-        )
-        working_levels_ids = [(executor.custom_info or {}).get("level_id") for executor in working_levels]
-        return self.get_not_active_levels_ids([lid for lid in working_levels_ids if lid])
+        now = self.market_data_provider.time()
+        unfilled = Counter()
+        filled = Counter()
+        blocked = []
+        for executor in self.executors_info:
+            level_id = (executor.custom_info or {}).get("level_id")
+            if not level_id:
+                continue
+            if executor.is_active and not executor.is_trading:
+                unfilled[level_id] += 1
+            elif executor.is_active and executor.is_trading:
+                filled[level_id] += 1
+            elif (executor.close_type == CloseType.STOP_LOSS
+                  and now - executor.close_timestamp < self.config.cooldown_time):
+                blocked.append(level_id)
+        occupied = set(blocked) | set(unfilled.keys())
+        occupied |= {lid for lid, n in filled.items() if n >= MAX_FILLED_PER_LEVEL}
+        return self.get_not_active_levels_ids(list(occupied))
+
+    def create_actions_proposal(self) -> List[ExecutorAction]:
+        """
+        No crear executors si el balance libre no cubre la orden: evita el loop
+        de 'Not enough budget' / -2010 que hacia reiniciar al watchdog.
+        """
+        actions = super().create_actions_proposal()
+        base, quote = self.config.trading_pair.split("-")
+        result = []
+        for action in actions:
+            if isinstance(action, CreateExecutorAction):
+                cfg = action.executor_config
+                if isinstance(cfg, PositionExecutorConfig) and getattr(cfg, "level_id", None):
+                    try:
+                        price = Decimal(str(cfg.entry_price))
+                        amount = Decimal(str(cfg.amount))
+                        asset = quote if cfg.side == TradeType.BUY else base
+                        required = price * amount if cfg.side == TradeType.BUY else amount
+                        available = Decimal(str(
+                            self.market_data_provider.get_available_balance(self.config.connector_name, asset)
+                        )) * BALANCE_BUFFER
+                        if available < required:
+                            now = time.time()
+                            if now - self._last_skip_log > 60:
+                                self._last_skip_log = now
+                                self.logger().warning(
+                                    "Sin balance libre para %s %s (necesita %.2f %s, libre %.2f): omito nivel %s"
+                                    % (cfg.side.name, cfg.connector_name, required, asset, available, cfg.level_id)
+                                )
+                            continue
+                    except Exception as exc:
+                        self.logger().warning("No pude verificar balance para crear executor: %s" % exc)
+                        continue
+            result.append(action)
+        return result
 
     def executors_to_early_stop(self) -> List[ExecutorAction]:
         """
