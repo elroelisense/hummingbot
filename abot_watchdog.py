@@ -521,12 +521,40 @@ def ensure_once(logger=log) -> dict:
             _buy_cerca_o = _tiene_cerca(_ord_okx, "BUY", _market_price_o, 0.012)
             _sell_cerca_o = _tiene_cerca(_ord_okx, "SELL", _market_price_o, 0.012)
 
-            # El supervisor puede poner un PMM en modo solo-venta (buy_spreads: [])
-            # cuando el inventario PEPE esta alto. En ese caso el PMM NO colocara
-            # compras cerca del mid por diseno; exigirlas causaria un bucle de
-            # reinicios infinito. Leemos la config y solo exigimos los lados
-            # realmente habilitados.
-            def _sides_enabled(_fname):
+            # Balance libre real por exchange: si no hay USDT o PEPE libre
+            # suficiente para el nivel 1 del PMM, ese lado NO puede cotizar y
+            # exigirlo causaria reinicios infinitos pese a que el bot esta sano.
+            def _free_balances(_exchange):
+                _usdt = 0.0
+                _pepe = 0.0
+                if _exchange == "binance":
+                    _ts5 = int(_time.time() * 1000)
+                    _q5 = "timestamp=%d&recvWindow=5000" % _ts5
+                    _sig5 = _hmac.new(_creds4["binance"]["secret_key"].encode(),
+                                      _q5.encode(), _hashlib.sha256).hexdigest()
+                    _a = _req4.get("https://api.binance.com/api/v3/account",
+                                   params={"timestamp": _ts5, "recvWindow": 5000, "signature": _sig5},
+                                   headers={"X-MBX-APIKEY": _creds4["binance"]["api_key"]},
+                                   timeout=10).json()
+                    for _b in (_a.get("balances") or []):
+                        if _b.get("asset") == "USDT":
+                            _usdt = float(_b.get("free", 0))
+                        elif _b.get("asset") == "PEPE":
+                            _pepe = float(_b.get("free", 0))
+                else:
+                    for _ccy in ("USDT", "PEPE"):
+                        _pa = "/api/v5/account/balance?ccy=%s" % _ccy
+                        _da = _req4.get("https://www.okx.com" + _pa,
+                                        headers=_okx_headers(_creds4, "GET", _pa), timeout=10).json()
+                        for _d in (_da.get("data") or []):
+                            for _det in (_d.get("details") or []):
+                                if _det.get("ccy") == "USDT":
+                                    _usdt = float(_det.get("availBal", 0) or 0)
+                                elif _det.get("ccy") == "PEPE":
+                                    _pepe = float(_det.get("availBal", 0) or 0)
+                return (_usdt, _pepe)
+
+            def _sides_enabled(_fname, _exchange, _price):
                 try:
                     import yaml as _yaml
                     _cfg = _yaml.safe_load(
@@ -534,12 +562,21 @@ def ensure_once(logger=log) -> dict:
                     ) or {}
                     _bs = _cfg.get("buy_spreads") or []
                     _ss = _cfg.get("sell_spreads") or []
-                    return (len(_bs) > 0, len(_ss) > 0)
+                    _buy_en, _sell_en = len(_bs) > 0, len(_ss) > 0
+                    _usdt, _pepe = _free_balances(_exchange)
+                    _total = float(_cfg.get("total_amount_quote") or 0)
+                    _buy_pct = float((_cfg.get("buy_amounts_pct") or [0.6])[0])
+                    _sell_pct = float((_cfg.get("sell_amounts_pct") or [0.6])[0])
+                    if _buy_en and _usdt < _total * _buy_pct * 0.9:
+                        _buy_en = False
+                    if _sell_en and _pepe * _price < _total * _sell_pct * 0.9:
+                        _sell_en = False
+                    return (_buy_en, _sell_en)
                 except Exception:
                     return (True, True)
 
-            _bin_buy_en, _bin_sell_en = _sides_enabled("conf_pmm_binance_v6.yml")
-            _okx_buy_en, _okx_sell_en = _sides_enabled("conf_pmm_okx_v6.yml")
+            _bin_buy_en, _bin_sell_en = _sides_enabled("conf_pmm_binance_v6.yml", "binance", _market_price_b)
+            _okx_buy_en, _okx_sell_en = _sides_enabled("conf_pmm_okx_v6.yml", "okx", _market_price_o)
 
             _bin_ok = (not _bin_buy_en or _buy_cerca_b) and (not _bin_sell_en or _sell_cerca_b)
             _okx_ok = (not _okx_buy_en or _buy_cerca_o) and (not _okx_sell_en or _sell_cerca_o)
