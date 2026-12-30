@@ -108,9 +108,17 @@ class LadderB(ControllerBase):
                 amount = self.market_data_provider.quantize_order_amount(
                     self.config.connector_name, self.config.trading_pair, lvl.amount
                 )
-                if amount <= 0 or price <= 0:
+                if price <= 0:
                     self.logger().warning(
-                        f"Ladder level {lvl.level_id}: amount/price quantized to 0, skipping."
+                        f"Ladder level {lvl.level_id}: price quantized to 0, skipping."
+                    )
+                    continue
+                amount = self.market_data_provider.quantize_order_amount(
+                    self.config.connector_name, self.config.trading_pair, self._fit_amount(price, amount)
+                )
+                if amount <= 0:
+                    self.logger().warning(
+                        f"Ladder level {lvl.level_id}: sin balance libre, skipping."
                     )
                     continue
                 cfg = OrderExecutorConfig(

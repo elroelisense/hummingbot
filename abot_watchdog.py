@@ -456,28 +456,35 @@ def ensure_once(logger=log) -> dict:
                         return True
                 return False
 
-            def _tiene_actividad_reciente():
-                # Verificar si el bot ha creado ordenes en los ultimos 10 minutos
+            def _log_tail(_max_bytes=4000000):
+                bot_log = BASE_DIR / "logs" / "logs_conf_v6_global.log"
+                if not bot_log.exists():
+                    return ""
+                size = bot_log.stat().st_size
+                with open(bot_log, "rb") as f:
+                    f.seek(max(0, size - _max_bytes))
+                    return f.read().decode("utf-8", "replace")
+
+            def _pmm_activity_age():
+                """
+                Segundos desde la ultima orden creada por PMM (o cierre TP).
+                IMPORTANTE: las escaleras (LIMIT_MAKER) se recrean solas cada 5 min
+                y NO demuestran que el PMM este vivo; por eso se filtra 'Created LIMIT '
+                (con espacio, excluye LIMIT_MAKER).
+                """
                 try:
-                    bot_log = BASE_DIR / "logs" / "logs_conf_v6_global.log"
-                    if not bot_log.exists():
-                        return False
-                    size = bot_log.stat().st_size
-                    with open(bot_log, "rb") as f:
-                        f.seek(max(0, size - 200000))
-                        tail = f.read().decode("utf-8", "replace")
+                    import re as _re2
                     ahora = _time.time()
-                    for linea in tail.splitlines():
-                        if "Created" in linea and ("order" in linea.lower()):
-                            import re as _re2
+                    edad = 999999.0
+                    for linea in _log_tail().splitlines():
+                        if "Created LIMIT " in linea and "order" in linea.lower():
                             m = _re2.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", linea)
                             if m:
                                 ts_orden = _time.mktime(_time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"))
-                                if ahora - ts_orden <= 600:  # 10 minutos
-                                    return True
+                                edad = min(edad, max(0.0, ahora - ts_orden))
+                    return edad
                 except Exception:
-                    pass
-                return False
+                    return 999999.0
 
             # Precio de mercado actual (Binance y OKX)
             _r_b = _req4.get("https://api.binance.com/api/v3/ticker/price",
@@ -487,6 +494,33 @@ def ensure_once(logger=log) -> dict:
             _r_o = _req4.get("https://www.okx.com/api/v5/market/ticker",
                            params={"instId": _OKI}, timeout=5)
             _market_price_o = float(_r_o.json()["data"][0]["last"])
+
+            # Stale feed real: las escaleras imprimen el mid implicito cada 5 min
+            # ("Ladder ... @ X (spread +Y%)"). Si ese mid se desfaso >0.8% del
+            # mercado real, el feed del bot esta congelado (falla REAL, no TP).
+            def _feed_stale():
+                try:
+                    import re as _re3
+                    ahora = _time.time()
+                    for linea in reversed(_log_tail(1500000).splitlines()):
+                        m = _re3.search(r"Ladder .*? @ ([0-9.]+) \(spread ([+-][0-9.]+)%", linea)
+                        if not m:
+                            continue
+                        mt = _re3.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", linea)
+                        if not mt:
+                            continue
+                        ts_l = _time.mktime(_time.strptime(mt.group(1), "%Y-%m-%d %H:%M:%S"))
+                        if ahora - ts_l > 900:
+                            break
+                        implied = float(m.group(1)) / (1.0 + float(m.group(2)) / 100.0)
+                        if implied > 0 and abs(implied - _market_price_b) / _market_price_b > 0.008:
+                            return (True, implied)
+                        return (False, implied)
+                except Exception:
+                    pass
+                return (False, 0.0)
+
+            _stale, _implied_mid = _feed_stale()
 
             # ---------- BINANCE ----------
             _ts4 = int(_time.time() * 1000)
@@ -565,11 +599,16 @@ def ensure_once(logger=log) -> dict:
                     _buy_en, _sell_en = len(_bs) > 0, len(_ss) > 0
                     _usdt, _pepe = _free_balances(_exchange)
                     _total = float(_cfg.get("total_amount_quote") or 0)
-                    _buy_pct = float((_cfg.get("buy_amounts_pct") or [0.6])[0])
-                    _sell_pct = float((_cfg.get("sell_amounts_pct") or [0.6])[0])
-                    if _buy_en and _usdt < _total * _buy_pct * 0.9:
+                    _buy_pcts = _cfg.get("buy_amounts_pct") or [0.6]
+                    _sell_pcts = _cfg.get("sell_amounts_pct") or [0.6]
+                    # get_spreads_and_amounts_in_quote() normaliza entre TODOS los
+                    # lados (suma buy + sell), asi que el nivel 1 usa la mitad.
+                    _norm = sum(_buy_pcts) + sum(_sell_pcts)
+                    _buy_need = _total * float(_buy_pcts[0]) / _norm * 0.9 if _norm else 0.0
+                    _sell_need = _total * float(_sell_pcts[0]) / _norm * 0.9 if _norm else 0.0
+                    if _buy_en and _usdt < _buy_need:
                         _buy_en = False
-                    if _sell_en and _pepe * _price < _total * _sell_pct * 0.9:
+                    if _sell_en and _pepe * _price < _sell_need:
                         _sell_en = False
                     return (_buy_en, _sell_en)
                 except Exception:
@@ -582,16 +621,20 @@ def ensure_once(logger=log) -> dict:
             _okx_ok = (not _okx_buy_en or _buy_cerca_o) and (not _okx_sell_en or _sell_cerca_o)
 
             if not _bin_ok or not _okx_ok:
-                _tiene_actividad = _tiene_actividad_reciente()
+                _pmm_edad = _pmm_activity_age()
+                _tiene_actividad = _pmm_edad <= 600
                 _faltas = int(state.get("mid_missing_checks", 0)) + 1
                 _ref_precio = float(state.get("mid_missing_ref_price", 0) or 0)
                 if _ref_precio <= 0 or _faltas <= 1:
                     _ref_precio = _market_price_b
                 _mov = abs(_market_price_b - _ref_precio) / _ref_precio if _ref_precio > 0 else 0.0
-                # Si el mercado se esta moviendo de verdad, un lado puede quedar
-                # temporalmente sin orden cerca del mid mientras el PMM se recompone
-                # (con drift 1.0% tarda hasta ~2 min). NO es colgado: no reiniciar.
-                if _tiene_actividad and _mov >= 0.003:
+                # 1) Stale feed REAL: el mid interno que usa el bot (imprimido por
+                # las escaleras) divergio del mercado >0.8%. Esto si es falla real.
+                if _stale:
+                    motivo = "feed stale (mid interno %.8f vs mercado %.8f)" % (_implied_mid, _market_price_b)
+                # 2) Movimiento de mercado: el PMM puede tardar ~2 min en recomponer
+                #    con drift 1.0%. NO es colgado.
+                elif _tiene_actividad and _mov >= 0.003:
                     logger("PMM recompuesto tras movimiento de mercado (%.2f%% desde check 1, %d/8): BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> NO reinicio"
                            % (_mov*100, _faltas, _buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
                     state["mid_missing_checks"] = 0
@@ -600,16 +643,22 @@ def ensure_once(logger=log) -> dict:
                     _mark_stable(state, "bot", bot_up)
                     result["bot"] = "up"
                     return result
-                state["mid_missing_checks"] = _faltas
-                state["mid_missing_ref_price"] = _ref_precio
-                save_state(state)
-                if _tiene_actividad and _faltas < 8:
-                    logger("PMM con ordenes lejos del mid pero con actividad reciente (%d/8, ~4 min, mov=%.2f%%): BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f -> espero confirmacion"
-                           % (_faltas, _mov*100, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
+                # 3) Un lado sin orden cerca del mid MIENTRAS el PMM esta activo
+                #    gestionando ordenes/TP: es espera normal de take_profit (1.2%)
+                #    o del refresh de 1800 s. Reiniciar aqui era FALSO (5 veces hoy).
+                elif _pmm_edad <= 2100:
+                    logger("PMM gestiona ordenes/TP (ultima orden PMM hace %.0f s, %d/8, mov=%.2f%%): BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f -> NO reinicio (espera TP/refresh)"
+                           % (_pmm_edad, _faltas, _mov*100, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
+                    state["mid_missing_checks"] = 0
+                    state["mid_missing_ref_price"] = 0.0
+                    save_state(state)
+                    _mark_stable(state, "bot", bot_up)
+                    result["bot"] = "up"
+                    return result
                 else:
-                    motivo = "SIN actividad reciente" if not _tiene_actividad else "persistente %d/8 checks (~4 min, precio estable)" % _faltas
-                    # Persistente (6/6) o sin actividad: desfase real (feed stale / bot colgado).
-                    # Reinicio REAL (kill + cancelar huerfanas $0 + relanzar) y aviso (es real).
+                    # Sin ordenes PMM creadas en >35 min (>1800 s de refresh):
+                    # desfase real / bot colgado. Reinicio REAL ($0) y aviso.
+                    motivo = "sin actividad PMM en %.0f min" % (_pmm_edad / 60.0)
                     logger("PMM sin ordenes cerca del mid (%s) -> COLGADO REAL, reinicio: BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f | bot_vivo=%s actividad=%s pids=%s"
                            % (motivo, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o, bot_is_running(), _tiene_actividad, bot_pids()))
                     state["mid_missing_checks"] = 0
