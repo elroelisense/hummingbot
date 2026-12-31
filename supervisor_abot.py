@@ -135,7 +135,7 @@ OKX_INST = "PEPE-USDT"
 
 # --- Gestión de capital ------------------------------------------------------
 FREE_USE_PCT = 0.86        # usamos como máximo el 86% del USDT libre
-MAX_QUOTE = 30.0           # tope por controller (USDT) - subido de 24 a 30 para mayor $/fill en Binance
+MAX_QUOTE = 35.0           # tope por controller (USDT) - subido 24->30->35 para mayor $/fill en Binance
 SELL_QUOTE_TARGET = 12.0   # notional de venta cuando las compras estan pausadas - subido a 12
 AGGRESSIVE_SELL_QUOTE = 12.0  # notional de venta cuando inventario crítico (>90% PEPE) - subido de 8.0
 MIN_BUY_BINANCE = 1.20     # minNotional Binance = 1.00 USDT (+ margen)
