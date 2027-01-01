@@ -456,6 +456,25 @@ def ensure_once(logger=log) -> dict:
                         return True
                 return False
 
+            def _tiene_drifted_pmm(_ordenes, _lado, _market_price):
+                """
+                True si hay orden en ese lado dentro del rango PMM (1.2%-3.0% del mid)
+                pero fuera del umbral 'cerca' (1.2%). Eso indica orden PMM desfasada
+                (stale/drift), NO una espera de TP ni una escalera (escaleras >=3%).
+                """
+                if not _ordenes or _market_price <= 0:
+                    return False
+                for _o in _ordenes:
+                    if str(_o.get("side", "")).upper() != _lado.upper():
+                        continue
+                    _p = float(_o.get("price", _o.get("px", 0)) or 0)
+                    if _p <= 0:
+                        continue
+                    d = abs(_p - _market_price) / _market_price
+                    if 0.012 < d <= 0.03:
+                        return True
+                return False
+
             def _log_tail(_max_bytes=4000000):
                 bot_log = BASE_DIR / "logs" / "logs_conf_v6_global.log"
                 if not bot_log.exists():
@@ -628,10 +647,24 @@ def ensure_once(logger=log) -> dict:
                 if _ref_precio <= 0 or _faltas <= 1:
                     _ref_precio = _market_price_b
                 _mov = abs(_market_price_b - _ref_precio) / _ref_precio if _ref_precio > 0 else 0.0
+                # Lado habilitado sin orden cerca del mid pero con orden PMM desfasada
+                # (1.2%-3.0%): orden huérfana/stale que el PMM no recentró (ej. nivel no
+                # recreado por balance guard / executor cerrado). NO es TP ni escalera.
+                _drifted = []
+                if _bin_buy_en and (not _buy_cerca_b) and _tiene_drifted_pmm(_ord_bin, "BUY", _market_price_b):
+                    _drifted.append("binance_buy")
+                if _bin_sell_en and (not _sell_cerca_b) and _tiene_drifted_pmm(_ord_bin, "SELL", _market_price_b):
+                    _drifted.append("binance_sell")
+                if _okx_buy_en and (not _buy_cerca_o) and _tiene_drifted_pmm(_ord_okx, "BUY", _market_price_o):
+                    _drifted.append("okx_buy")
+                if _okx_sell_en and (not _sell_cerca_o) and _tiene_drifted_pmm(_ord_okx, "SELL", _market_price_o):
+                    _drifted.append("okx_sell")
+
+                _restart_motivo = None
                 # 1) Stale feed REAL: el mid interno que usa el bot (imprimido por
                 # las escaleras) divergio del mercado >0.8%. Esto si es falla real.
                 if _stale:
-                    motivo = "feed stale (mid interno %.8f vs mercado %.8f)" % (_implied_mid, _market_price_b)
+                    _restart_motivo = "feed stale (mid interno %.8f vs mercado %.8f)" % (_implied_mid, _market_price_b)
                 # 2) Movimiento de mercado: el PMM puede tardar ~2 min en recomponer
                 #    con drift 1.0%. NO es colgado.
                 elif _tiene_actividad and _mov >= 0.003:
@@ -643,7 +676,23 @@ def ensure_once(logger=log) -> dict:
                     _mark_stable(state, "bot", bot_up)
                     result["bot"] = "up"
                     return result
-                # 3) Un lado sin orden cerca del mid MIENTRAS el PMM esta activo
+                # 3) Orden PMM desfasada (1.2%-3.0%, no TP/escalera): el bot no la
+                #    recentró (nivel huérfano / balance guard / sin executor). Reinicio
+                #    $0 tras 2 checks seguidos (~4 min) aunque haya otra actividad PMM.
+                elif _drifted and _faltas >= 2:
+                    _restart_motivo = "orden PMM desfasada (%s)" % ",".join(_drifted)
+                    logger("PMM desfasado detectado (%s, %d checks, pmm_edad=%.0fs, mov=%.2f%%): BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f -> REINICIO $0"
+                           % (_restart_motivo, _faltas, _pmm_edad, _mov*100, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
+                elif _drifted:
+                    logger("PMM posiblemente desfasado (%s, check %d/2, pmm_edad=%.0fs): BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> espero confirmacion"
+                           % (",".join(_drifted), _faltas, _pmm_edad, _buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
+                    state["mid_missing_checks"] = _faltas
+                    state["mid_missing_ref_price"] = _ref_precio
+                    save_state(state)
+                    _mark_stable(state, "bot", bot_up)
+                    result["bot"] = "up"
+                    return result
+                # 4) Un lado sin orden cerca del mid MIENTRAS el PMM esta activo
                 #    gestionando ordenes/TP: es espera normal de take_profit (1.2%)
                 #    o del refresh de 1800 s. Reiniciar aqui era FALSO (5 veces hoy).
                 elif _pmm_edad <= 2100:
@@ -658,9 +707,12 @@ def ensure_once(logger=log) -> dict:
                 else:
                     # Sin ordenes PMM creadas en >35 min (>1800 s de refresh):
                     # desfase real / bot colgado. Reinicio REAL ($0) y aviso.
-                    motivo = "sin actividad PMM en %.0f min" % (_pmm_edad / 60.0)
+                    _restart_motivo = "sin actividad PMM en %.0f min" % (_pmm_edad / 60.0)
                     logger("PMM sin ordenes cerca del mid (%s) -> COLGADO REAL, reinicio: BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f | bot_vivo=%s actividad=%s pids=%s"
-                           % (motivo, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o, bot_is_running(), _tiene_actividad, bot_pids()))
+                           % (_restart_motivo, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o, bot_is_running(), _tiene_actividad, bot_pids()))
+
+                if _restart_motivo:
+                    motivo = _restart_motivo
                     state["mid_missing_checks"] = 0
                     state["mid_missing_ref_price"] = 0.0
                     if bot_is_running():
