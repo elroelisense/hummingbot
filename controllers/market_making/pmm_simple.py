@@ -72,6 +72,8 @@ class PMMSimpleController(MarketMakingControllerBase):
         """
         No crear executors si el balance libre no cubre la orden: evita el loop
         de 'Not enough budget' / -2010 que hacia reiniciar al watchdog.
+        Si hay balance parcial suficiente (>=50% y >=10 USDT notional), reduce
+        el monto para mantener el nivel activo (self-heal) en vez de dejarlo desnudo.
         """
         actions = super().create_actions_proposal()
         base, quote = self.config.trading_pair.split("-")
@@ -88,15 +90,27 @@ class PMMSimpleController(MarketMakingControllerBase):
                         available = Decimal(str(
                             self.market_data_provider.get_available_balance(self.config.connector_name, asset)
                         )) * BALANCE_BUFFER
-                        if available < required:
-                            now = time.time()
-                            if now - self._last_skip_log > 60:
-                                self._last_skip_log = now
-                                self.logger().warning(
-                                    "Sin balance libre para %s %s (necesita %.2f %s, libre %.2f): omito nivel %s"
-                                    % (cfg.side.name, cfg.connector_name, required, asset, available, cfg.level_id)
+                        if available < required and required > 0:
+                            # Intentar ajuste parcial para no dejar el nivel desnudo.
+                            fit_ratio = available / required
+                            min_notional_quote = Decimal("10")
+                            fitted_amount = (amount * fit_ratio).quantize(Decimal("1")) if cfg.side == TradeType.SELL else (amount * fit_ratio)
+                            fitted_notional = (price * fitted_amount) if cfg.side == TradeType.BUY else (price * fitted_amount)
+                            if fit_ratio >= Decimal("0.50") and fitted_notional >= min_notional_quote and fitted_amount > 0:
+                                cfg.amount = fitted_amount
+                                self.logger().info(
+                                    "Balance parcial para %s %s: ajusto nivel %s a %.2f USDT (%.0f%% del size)"
+                                    % (cfg.side.name, cfg.connector_name, cfg.level_id, float(fitted_notional), float(fit_ratio * 100))
                                 )
-                            continue
+                            else:
+                                now = time.time()
+                                if now - self._last_skip_log > 60:
+                                    self._last_skip_log = now
+                                    self.logger().warning(
+                                        "Sin balance libre para %s %s (necesita %.2f %s, libre %.2f): omito nivel %s"
+                                        % (cfg.side.name, cfg.connector_name, required, asset, available, cfg.level_id)
+                                    )
+                                continue
                     except Exception as exc:
                         self.logger().warning("No pude verificar balance para crear executor: %s" % exc)
                         continue
