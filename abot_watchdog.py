@@ -475,6 +475,20 @@ def ensure_once(logger=log) -> dict:
                         return True
                 return False
 
+            def _tiene_algo_en_lado(_ordenes, _lado, _market_price, _max_dist=0.03):
+                """True si existe cualquier orden en ese lado dentro de _max_dist del mid."""
+                if not _ordenes or _market_price <= 0:
+                    return False
+                for _o in _ordenes:
+                    if str(_o.get("side", "")).upper() != _lado.upper():
+                        continue
+                    _p = float(_o.get("price", _o.get("px", 0)) or 0)
+                    if _p <= 0:
+                        continue
+                    if abs(_p - _market_price) / _market_price <= _max_dist:
+                        return True
+                return False
+
             def _log_tail(_max_bytes=4000000):
                 bot_log = BASE_DIR / "logs" / "logs_conf_v6_global.log"
                 if not bot_log.exists():
@@ -692,12 +706,28 @@ def ensure_once(logger=log) -> dict:
                     _mark_stable(state, "bot", bot_up)
                     result["bot"] = "up"
                     return result
-                # 4) Un lado sin orden cerca del mid MIENTRAS el PMM esta activo
-                #    gestionando ordenes/TP: es espera normal de take_profit (1.2%)
-                #    o del refresh de 1800 s. Reiniciar aqui era FALSO (5 veces hoy).
+                # 4) Lado habilitado completamente desnudo (sin orden PMM/TP/escalera
+                #    dentro de 3%) mientras hay actividad PMM: puede ser TP wait legitimo
+                #    o nivel no recreado por balance. Solo avisar (no reiniciar) para no
+                #    cortar TPs; el self-heal de pmm_simple (ajuste parcial) + refresh
+                #    deben resolverlo.
+                # 4b) espera TP/refresh normal.
                 elif _pmm_edad <= 2100:
-                    logger("PMM gestiona ordenes/TP (ultima orden PMM hace %.0f s, %d/8, mov=%.2f%%): BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f -> NO reinicio (espera TP/refresh)"
-                           % (_pmm_edad, _faltas, _mov*100, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
+                    _naked = []
+                    if _bin_buy_en and (not _buy_cerca_b) and not _tiene_algo_en_lado(_ord_bin, "BUY", _market_price_b):
+                        _naked.append("binance_buy")
+                    if _bin_sell_en and (not _sell_cerca_b) and not _tiene_algo_en_lado(_ord_bin, "SELL", _market_price_b):
+                        _naked.append("binance_sell")
+                    if _okx_buy_en and (not _buy_cerca_o) and not _tiene_algo_en_lado(_ord_okx, "BUY", _market_price_o):
+                        _naked.append("okx_buy")
+                    if _okx_sell_en and (not _sell_cerca_o) and not _tiene_algo_en_lado(_ord_okx, "SELL", _market_price_o):
+                        _naked.append("okx_sell")
+                    if _naked:
+                        logger("PMM lado desnudo sin orden en 3%% (%s, checks=%d, pmm_edad=%.0fs): BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f -> NO reinicio (posible TP wait/nivel bloqueado por balance)"
+                               % (",".join(_naked), _faltas, _pmm_edad, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
+                    else:
+                        logger("PMM gestiona ordenes/TP (ultima orden PMM hace %.0f s, %d/8, mov=%.2f%%): BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f -> NO reinicio (espera TP/refresh)"
+                               % (_pmm_edad, _faltas, _mov*100, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
                     state["mid_missing_checks"] = 0
                     state["mid_missing_ref_price"] = 0.0
                     save_state(state)
