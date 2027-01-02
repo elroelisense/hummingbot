@@ -199,6 +199,7 @@ def ensure_once(logger=log) -> dict:
 
     bot_up = bot_is_running()
     bot_stuck = False
+    _kill_reason = None
 
     # Deteccion de datos de mercado obsoletos: si el ultimo precio del bot
     # difiere del precio actual del mercado en mas de 3%, el bot esta usando
@@ -225,6 +226,7 @@ def ensure_once(logger=log) -> dict:
                         if sup_price > 0 and market_price > 0:
                             diff_pct = abs(sup_price - market_price) / market_price
                             if diff_pct > 0.03:
+                                _kill_reason = "datos stale supervisor=%.8f vs mercado=%.8f (diff %.1f%%)" % (sup_price, market_price, diff_pct*100)
                                 logger("bot usando datos stale: supervisor=%.8f mercado=%.8f (diff %.1f%%) -> COLGADO" % (sup_price, market_price, diff_pct*100))
                                 bot_stuck = True
                                 bot_up = False
@@ -256,6 +258,7 @@ def ensure_once(logger=log) -> dict:
                         if bot_price > 0 and current_market > 0:
                             bot_diff = abs(bot_price - current_market) / current_market
                             if bot_diff > 0.05:
+                                _kill_reason = "datos stale ultima orden @%.8f vs mercado=%.8f (diff %.1f%%)" % (bot_price, current_market, bot_diff*100)
                                 logger("bot usando datos stale: ultima orden @%.8f mercado=%.8f (diff %.1f%%) -> COLGADO" % (bot_price, current_market, bot_diff*100))
                                 bot_stuck = True
                                 bot_up = False
@@ -280,6 +283,7 @@ def ensure_once(logger=log) -> dict:
                 # que dejo el proceso anterior.
                 stale = time.time() - max(log_path.stat().st_mtime, bot_started_ts)
                 if stale > LOG_STALE_SECONDS:
+                    _kill_reason = "log sin actualizar hace %.0f s (threshold %d s)" % (stale, LOG_STALE_SECONDS)
                     logger("bot vivo pero log sin actualizar hace %.0f s -> COLGADO" % stale)
                     bot_stuck = True
                     bot_up = False
@@ -311,6 +315,7 @@ def ensure_once(logger=log) -> dict:
                             # >10 min vivo y aun no hay actividad.
                             _bot_age = (time.time() - bot_started_ts) if bot_started_ts else 0
                             if last_trading_ts and (time.time() - last_trading_ts) > 600 and _bot_age > 600:
+                                _kill_reason = "sin actividad de trading en %.0f min (bot_age=%.0f s)" % ((time.time()-last_trading_ts)/60, _bot_age)
                                 logger("bot vivo pero sin actividad de trading en %.0f min -> COLGADO" % ((time.time()-last_trading_ts)/60))
                                 bot_stuck = True
                                 bot_up = False
@@ -337,6 +342,7 @@ def ensure_once(logger=log) -> dict:
                             # Si hay >20 errores de budget en 10 min, esta stuck
                             # sin importar si hay otras ordenes exitosas.
                             if len(budget_errors) > 50:
+                                _kill_reason = "loop 'Not enough budget' (%d errores desde arranque)" % len(budget_errors)
                                 logger("bot vivo pero en loop de 'Not enough budget' (%d errores) -> COLGADO" % len(budget_errors))
                                 bot_stuck = True
                                 bot_up = False
@@ -347,6 +353,8 @@ def ensure_once(logger=log) -> dict:
 
     # Si el bot esta colgado: matarlo, cancelar ordenes huérfanas, resetear backoff.
     if bot_stuck:
+        # Motivo obligatorio en el log antes de ANY kill (evita reinicios "OTRO" sin traza).
+        logger("[KILL-MOTIVO] bot_stuck: %s | pids=%s" % (_kill_reason or "NO_ESPECIFICADO", bot_pids()))
         pids = bot_pids()
         # El Hummingbot corre dentro de abot_run_bot.py (wrapper); hay que matar
         # tambien el wrapper, o el lock queda tomado y el relanzamiento no arranca
@@ -458,9 +466,10 @@ def ensure_once(logger=log) -> dict:
 
             def _tiene_drifted_pmm(_ordenes, _lado, _market_price):
                 """
-                True si hay orden en ese lado dentro del rango PMM (1.2%-3.0% del mid)
-                pero fuera del umbral 'cerca' (1.2%). Eso indica orden PMM desfasada
-                (stale/drift), NO una espera de TP ni una escalera (escaleras >=3%).
+                True si hay orden en ese lado en la banda 1.2%-3.0% del mid.
+                SOLO diagnostico: la banda solapa con take_profit=1.2% y con
+                ladder_okx_1=+3%, así que NO puede probar drift real y nunca
+                debe disparar un reinicio (ver branch 3).
                 """
                 if not _ordenes or _market_price <= 0:
                     return False
@@ -661,9 +670,9 @@ def ensure_once(logger=log) -> dict:
                 if _ref_precio <= 0 or _faltas <= 1:
                     _ref_precio = _market_price_b
                 _mov = abs(_market_price_b - _ref_precio) / _ref_precio if _ref_precio > 0 else 0.0
-                # Lado habilitado sin orden cerca del mid pero con orden PMM desfasada
-                # (1.2%-3.0%): orden huérfana/stale que el PMM no recentró (ej. nivel no
-                # recreado por balance guard / executor cerrado). NO es TP ni escalera.
+                # Lado habilitado sin orden cerca del mid pero con orden en 1.2%-3.0%
+                # Puede ser TP (1.2%), ladder_okx_1 (+3%) o drift real:
+                # no distinguishable por precio -> solo diagnostico.
                 _drifted = []
                 if _bin_buy_en and (not _buy_cerca_b) and _tiene_drifted_pmm(_ord_bin, "BUY", _market_price_b):
                     _drifted.append("binance_buy")
@@ -690,22 +699,14 @@ def ensure_once(logger=log) -> dict:
                     _mark_stable(state, "bot", bot_up)
                     result["bot"] = "up"
                     return result
-                # 3) Orden PMM desfasada (1.2%-3.0%, no TP/escalera): el bot no la
-                #    recentró (nivel huérfano / balance guard / sin executor). Reinicio
-                #    $0 tras 2 checks seguidos (~4 min) aunque haya otra actividad PMM.
-                elif _drifted and _faltas >= 2:
-                    _restart_motivo = "orden PMM desfasada (%s)" % ",".join(_drifted)
-                    logger("PMM desfasado detectado (%s, %d checks, pmm_edad=%.0fs, mov=%.2f%%): BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f -> REINICIO $0"
-                           % (_restart_motivo, _faltas, _pmm_edad, _mov*100, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
+                # 3) Orden en banda 1.2%-3.0%: SOLO diagnostico, NO reinicio.
+                #    Esa banda solapa con take_profit (1.2%) y ladder_okx_1 (+3%),
+                #    por lo que no distingue TP/escalera legitima de drift real y
+                #    produjo 28 reinicios falsos (commit 145bd898b). El recenter de
+                #    pmm_simple + refresh 1800 s resuelven el drift sin cortar TPs.
                 elif _drifted:
-                    logger("PMM posiblemente desfasado (%s, check %d/2, pmm_edad=%.0fs): BINANCE buy=%s sell=%s | OKX buy=%s sell=%s | mercado B=%.8f O=%.8f -> espero confirmacion"
-                           % (",".join(_drifted), _faltas, _pmm_edad, _buy_cerca_b, _sell_cerca_b, _buy_cerca_o, _sell_cerca_o, _market_price_b, _market_price_o))
-                    state["mid_missing_checks"] = _faltas
-                    state["mid_missing_ref_price"] = _ref_precio
-                    save_state(state)
-                    _mark_stable(state, "bot", bot_up)
-                    result["bot"] = "up"
-                    return result
+                    logger("PMM orden en banda 1.2-3%% (diagnostico, NO reinicio): %s, pmm_edad=%.0fs, mov=%.2f%%: BINANCE buy=%s sell=%s (hab buy=%s sell=%s) | OKX buy=%s sell=%s (hab buy=%s sell=%s) | mercado B=%.8f O=%.8f"
+                           % (",".join(_drifted), _pmm_edad, _mov*100, _buy_cerca_b, _sell_cerca_b, _bin_buy_en, _bin_sell_en, _buy_cerca_o, _sell_cerca_o, _okx_buy_en, _okx_sell_en, _market_price_b, _market_price_o))
                 # 4) Lado habilitado completamente desnudo (sin orden PMM/TP/escalera
                 #    dentro de 3%) mientras hay actividad PMM: puede ser TP wait legitimo
                 #    o nivel no recreado por balance. Solo avisar (no reiniciar) para no
@@ -743,6 +744,7 @@ def ensure_once(logger=log) -> dict:
 
                 if _restart_motivo:
                     motivo = _restart_motivo
+                    logger("[KILL-MOTIVO] mid-check: %s | pids=%s | pmm_edad=%.0fs" % (motivo, bot_pids(), _pmm_edad))
                     state["mid_missing_checks"] = 0
                     state["mid_missing_ref_price"] = 0.0
                     if bot_is_running():
