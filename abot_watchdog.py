@@ -245,10 +245,15 @@ def ensure_once(logger=log) -> dict:
                 with open(bot_log, "rb") as f:
                     f.seek(max(0, size - 100000))
                     bot_tail = f.read().decode("utf-8", "replace")
-                # Find last "Created ... order ... at PRICE"
-                created_prices = _re2.findall(r"Created .* order .* at ([0-9.]+)", bot_tail)
+                # Solo ordenes PMM ("Created LIMIT ", excluye LIMIT_MAKER de
+                # escaleras a +-3/6/9/10%), y limpiar el punto final del log.
+                # Con escaleras, esta comprobacion tenia 66% de falsos positivos.
+                created_prices = [
+                    float(m.rstrip("."))
+                    for m in _re2.findall(r"Created LIMIT .* order .* at ([0-9.]+)", bot_tail)
+                ]
                 if created_prices:
-                    bot_price = float(created_prices[-1])
+                    bot_price = created_prices[-1]
                     # Get current market price
                     import requests as _req2
                     try:
@@ -552,10 +557,15 @@ def ensure_once(logger=log) -> dict:
                         if not mt:
                             continue
                         ts_l = _time.mktime(_time.strptime(mt.group(1), "%Y-%m-%d %H:%M:%S"))
-                        if ahora - ts_l > 900:
+                        # La escalera se recompone cada 5 min: solo es valida la
+                        # ultima linea fresca (<=300 s). Con 900 s y 0.8% habia
+                        # 5.9% de falsos positivos en movimientos normales del
+                        # mercado; 2.5% en <=300 s (p99 sano=0.86%) detecta feed
+                        # congelado sin cortar TPs ni posiciones sanas.
+                        if ahora - ts_l > 300:
                             break
                         implied = float(m.group(1)) / (1.0 + float(m.group(2)) / 100.0)
-                        if implied > 0 and abs(implied - _market_price_b) / _market_price_b > 0.008:
+                        if implied > 0 and abs(implied - _market_price_b) / _market_price_b > 0.025:
                             return (True, implied)
                         return (False, implied)
                 except Exception:
