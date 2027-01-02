@@ -135,7 +135,9 @@ OKX_INST = "PEPE-USDT"
 
 # --- Gestión de capital ------------------------------------------------------
 FREE_USE_PCT = 0.86        # usamos como máximo el 86% del USDT libre
-MAX_QUOTE = 35.0           # tope por controller (USDT) - subido 24->30->35 para mayor $/fill en Binance
+MAX_QUOTE_BINANCE = 70.0   # tope Binance (USDT) - 35->70 confirmado por usuario 02/01 para duplicar P/L
+MAX_QUOTE_OKX = 35.0       # OKX sin cambios: el supervisor sigue gestionando su presupuesto
+MAX_QUOTE = MAX_QUOTE_BINANCE  # compatibilidad con referencias antiguas
 SELL_QUOTE_TARGET = 12.0   # notional de venta cuando las compras estan pausadas - subido a 12
 AGGRESSIVE_SELL_QUOTE = 12.0  # notional de venta cuando inventario crítico (>90% PEPE) - subido de 8.0
 MIN_BUY_BINANCE = 1.20     # minNotional Binance = 1.00 USDT (+ margen)
@@ -546,7 +548,8 @@ def apply_ladder_refresh(path: Path, vol: float, dry_run: bool) -> bool:
 
 def compute_settings(exchange: str, bal: Dict, regime: str, vol: float,
                      price: float, global_inv_pct: float,
-                     exchange_inv_pct: float = None) -> Tuple[Dict, str]:
+                     exchange_inv_pct: float = None,
+                     max_quote: float = MAX_QUOTE_BINANCE) -> Tuple[Dict, str]:
     """
     Calcula los campos a escribir en el YAML del PMM de un exchange.
     Devuelve (settings, motivo_pausa|"").
@@ -586,9 +589,9 @@ def compute_settings(exchange: str, bal: Dict, regime: str, vol: float,
     if rebalance_mode in ("crash", "aggressive_sell", "sell_only"):
         total_prelim = SELL_QUOTE_TARGET * vol_mult
     elif rebalance_mode == "accumulate":
-        total_prelim = min(MAX_QUOTE, max(2.0, (usdt_free * FREE_USE_PCT) / 0.7), usdt_free * 0.9)
+        total_prelim = min(max_quote, max(2.0, (usdt_free * FREE_USE_PCT) / 0.7), usdt_free * 0.9)
     else:
-        total_prelim = min(MAX_QUOTE, max(2.0, (usdt_free * FREE_USE_PCT) / 0.5), usdt_free * 0.9)
+        total_prelim = min(max_quote, max(2.0, (usdt_free * FREE_USE_PCT) / 0.5), usdt_free * 0.9)
 
     # Pausar buys si no hay suficiente USDT para el PMM completo
     pause_reason = ""
@@ -628,13 +631,13 @@ def compute_settings(exchange: str, bal: Dict, regime: str, vol: float,
     if rebalance_mode == "accumulate":
         buy_pct1, buy_pct2 = 0.6, 0.4
         sell_pct1, sell_pct2 = 0.6, 0.4
-        total = min(MAX_QUOTE, max(2.0, (usdt_free * FREE_USE_PCT) / 0.7), usdt_free * 0.9)
+        total = min(max_quote, max(2.0, (usdt_free * FREE_USE_PCT) / 0.7), usdt_free * 0.9)
     else:
         buy_pct1, buy_pct2 = 0.6, 0.4
         sell_pct1, sell_pct2 = 0.6, 0.4
-        total = min(MAX_QUOTE, max(2.0, (usdt_free * FREE_USE_PCT) / 0.5), usdt_free * 0.9)
+        total = min(max_quote, max(2.0, (usdt_free * FREE_USE_PCT) / 0.5), usdt_free * 0.9)
     total = round(total * vol_mult, 2)
-    total = max(2.0, min(MAX_QUOTE, total))
+    total = max(2.0, min(max_quote, total))
     buy_sp1 = buy_spread
     buy_sp2 = round(buy_spread * 1.6, 4)   # 0.5%/0.8% en SIDEWAYS (nivel 2 mas cercano, mas fills)
     sell_sp1 = sell_spread
@@ -850,7 +853,8 @@ def run_once(creds: Dict, state: Dict, dry_run: bool) -> bool:
             log(f"[WARN] {exchange}: sin balance, no se modifica {filename}")
             continue
         ex_inv = (bal["pepe_free"] + bal["pepe_locked"]) * price / (bal["usdt_free"] + bal["usdt_locked"] + (bal["pepe_free"] + bal["pepe_locked"]) * price) if (bal["usdt_free"] + bal["usdt_locked"] + (bal["pepe_free"] + bal["pepe_locked"]) * price) > 0 else 1.0
-        settings, pause = compute_settings(exchange, bal, regime, vol, price, global_inv_pct, ex_inv)
+        cap = MAX_QUOTE_BINANCE if exchange == "binance" else MAX_QUOTE_OKX
+        settings, pause = compute_settings(exchange, bal, regime, vol, price, global_inv_pct, ex_inv, max_quote=cap)
         if pause:
             pause_notes.append(f"{exchange}: {pause}")
         if apply_pmm_settings(CONF_DIR / filename, settings, dry_run):
@@ -933,7 +937,7 @@ def main():
 
     log("=" * 78)
     log("ABOT Supervisor v2 iniciado" + (" (DRY-RUN)" if args.dry_run else ""))
-    log(f"intervalo={CHECK_INTERVAL_SECONDS}s | par={PAIR} | tope/controller={MAX_QUOTE} USDT")
+    log(f"intervalo={CHECK_INTERVAL_SECONDS}s | par={PAIR} | tope binance={MAX_QUOTE_BINANCE} USDT | tope okx={MAX_QUOTE_OKX} USDT")
     log(f"inventario máx={MAX_INVENTORY_PCT:.0%} | uso USDT libre={FREE_USE_PCT:.0%}")
 
     if not args.dry_run and not acquire_single_instance_lock():
